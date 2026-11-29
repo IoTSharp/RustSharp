@@ -1,0 +1,964 @@
+{
+  "schemaVersion": 1,
+  "status": "complete",
+  "gate": "P1-GATE.05",
+  "publicationGate": "P1-GATE.06",
+  "candidateSha": "9d483a98141f4dcb6aa04232e7d5bfcb235ea554",
+  "candidateTreeSha": "aff5435fc90c29c8fa44a9bf69e2b1910f05abab",
+  "runId": "46292548611",
+  "runAttempt": 1,
+  "cleanDiff": true,
+  "cleanup": {
+    "completed": true,
+    "evidence": [
+      "production-gate",
+      "suite-gate",
+      "transport-win-x64",
+      "transport-linux-x64"
+    ]
+  },
+  "nativeRuns": [
+    {
+      "runtimeIdentifier": "win-x64",
+      "candidateSha": "9d483a98141f4dcb6aa04232e7d5bfcb235ea554",
+      "runUrl": "https://github.com/IoTSharp/RustSharp/actions/runs/46292548611",
+      "jobUrl": "https://github.com/IoTSharp/RustSharp/actions/runs/46292548611/job/141439197487",
+      "artifact": "p1-production-receipt-windows-x64-46292548611-1"
+    },
+    {
+      "runtimeIdentifier": "linux-x64",
+      "candidateSha": "9d483a98141f4dcb6aa04232e7d5bfcb235ea554",
+      "runUrl": "https://github.com/IoTSharp/RustSharp/actions/runs/46292548611",
+      "jobUrl": "https://github.com/IoTSharp/RustSharp/actions/runs/46292548611/job/141439197435",
+      "artifact": "p1-production-receipt-linux-x64-46292548611-1"
+    }
+  ],
+  "leaves": [
+    {
+      "id": "P1-01.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-01.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-01.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-01.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-02.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-02.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-02.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-02.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-03.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-03.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-03.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-03.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-04.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-04.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-04.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-04.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-05.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-05.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-05.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-05.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.05",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.06",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.07",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.08",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.09",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.10",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.11",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.12",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.13",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.14",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.15",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.16",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.17",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.18",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-06.19",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "coverage-win-x64",
+        "coverage-linux-x64",
+        "production-gate"
+      ]
+    },
+    {
+      "id": "P1-07.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.05",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.06",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.07",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.08",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.09",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.10",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.11",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-07.12",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.05",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.06",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.07",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.08",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.09",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.10",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.11",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.12",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.13",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-08.14",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "drop-win-x64",
+        "drop-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.01",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.02",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.03",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.04",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.05",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.06",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.07",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.08",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.09",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-09.10",
+      "status": "complete",
+      "evidence": [
+        "production-gate",
+        "source-win-x64",
+        "source-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.01",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.02",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.03",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.04",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.05",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.06",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.07",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.08",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.09",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    },
+    {
+      "id": "P1-10.10",
+      "status": "complete",
+      "evidence": [
+        "suite-gate",
+        "legacy-win-x64",
+        "legacy-linux-x64"
+      ]
+    }
+  ],
+  "reports": [
+    {
+      "name": "production-gate",
+      "sha256": "48C7F293253F3A740F4AA503F3B1D93FBEF7F98071AFB97E57087676D23236C1",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/production-gate/production-ci-gate.json"
+    },
+    {
+      "name": "suite-gate",
+      "sha256": "A44DC1BA44FD198B10435B5285B94BB6396B79552C649923A56FE0CBFA69D2EF",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/suite/p1-suite-gate.json"
+    },
+    {
+      "name": "production-win-x64",
+      "sha256": "D4EF4AAE3BFAE638385E7A0A0F15F67C41ECB8B3796D239662E49A9F7B1FBBAB",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/production-receipt-windows-x64/native-receipt.json"
+    },
+    {
+      "name": "drop-win-x64",
+      "sha256": "AA6BCF889DA4B4EE1FB67E2D5D717B866EE616CAB21DB8C2FF3A5557141E5BF9",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/drop-receipt-windows-x64/native-receipt.json"
+    },
+    {
+      "name": "transport-win-x64",
+      "sha256": "616A99BE16E67F7F8AD0C820CC0E4B8D39B8BFCE47E6DC655DD463EB1E48DD88",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/production-gate/drop-transport-windows-x64.json"
+    },
+    {
+      "name": "coverage-win-x64",
+      "sha256": "BABF552E4EB9A8D0FC8AAF12460C9752B56B80D2DE5A36B2F140BEE1F7B33122",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/expanded-windows-x64/p1-gate-harness-coverage.json"
+    },
+    {
+      "name": "source-win-x64",
+      "sha256": "CA090F692518B7BA10102BE2DFA992F7C8DEC9ECB53BE463480407540177CEC0",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/source-windows-x64/source-package-v2.json"
+    },
+    {
+      "name": "backend-win-x64",
+      "sha256": "E77761374758058780F75FF65A7EFCF6285380CC9DC0748EC8789242F1C4373E",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/backend-windows-x64/backend-coverage-v1.json"
+    },
+    {
+      "name": "legacy-win-x64",
+      "sha256": "D257F965EE09048C694608D9CA130ABE2115EA9F1DF3241A5ED1487BC229CA69",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/expanded-windows-x64/immutable-regression-audit.json"
+    },
+    {
+      "name": "production-linux-x64",
+      "sha256": "83505584F5A7403296EBDB62ABC7A43464256977B87371D8BC12A6FFD1E8428E",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/production-receipt-linux-x64/native-receipt.json"
+    },
+    {
+      "name": "drop-linux-x64",
+      "sha256": "5EA39CDE568086B0E56CD125E64918118FA788C08C8CC9159C49CE6B99C0AC10",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/drop-receipt-linux-x64/native-receipt.json"
+    },
+    {
+      "name": "transport-linux-x64",
+      "sha256": "8122D4F3C9E290B94A1C9CD353EFA3D6D416364A86D5E716AF6F3B566C7B1991",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/production-gate/drop-transport-linux-x64.json"
+    },
+    {
+      "name": "coverage-linux-x64",
+      "sha256": "AA52902F948216F07CBD08EE815E07EBC21A9791741A62EBDD1AB94EC808EF50",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/expanded-linux-x64/p1-gate-harness-coverage.json"
+    },
+    {
+      "name": "source-linux-x64",
+      "sha256": "55A40D9D0407E1DAA606C3D1CF8CB0EB4DBF7BAC003EDAFFA46953E030F2A356",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/source-linux-x64/source-package-v2.json"
+    },
+    {
+      "name": "backend-linux-x64",
+      "sha256": "3F3F021CC7B73FC5F49726474C7FBF0F439A9CB2DF226B6FDAF347C5BF1F63F8",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/backend-linux-x64/backend-coverage-v1.json"
+    },
+    {
+      "name": "legacy-linux-x64",
+      "sha256": "AE44BB51A58DC2CF696E0121EC143EEF7231CC499293F20C52C732986050AF06",
+      "retainedPath": "artifacts/p1-supervision/candidate-9d483a9/expanded-linux-x64/immutable-regression-audit.json"
+    }
+  ],
+  "manifests": [
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/p1-gate-coverage-v1-manifest.json",
+      "sha256": "C77A0401C4942EEA167C2CB6D689AB7A87E1E0B40DF1797C4D0E837653C039BE"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/p1-expanded-suites-v2-manifest.json",
+      "sha256": "E8CEFE60A5B47900ADC319024847555B5F6B9F72FE8346815CD16F9EB20D2F4D"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/p1-source-package-v1-manifest.json",
+      "sha256": "72D4CEC65E90895598704660E2BEE12357528A3A5857574D0A23F7F7569BECD8"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/safe-core-regression-manifest.json",
+      "sha256": "7FF0EF8036B5A8DDF1721E7567762270A6D77F05881F0834BFFFBF1E5136A6D9"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/safe-core-regression-v2-manifest.json",
+      "sha256": "7ACD9B4140CA477290A1724DBC82E0BB76BCC1AF7C252CFDD1061EAC1261C7CF"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/safe-core-regression-v3-manifest.json",
+      "sha256": "33BC3A52B4502654F7911CCE60EF6EF7D56F8719CE8EB9A17ACEB9D1959EB5C2"
+    },
+    {
+      "path": "tools/RustSharp.Conformance/fixtures/p1-differential-v2-manifest.json",
+      "sha256": "10D453E744C7F66500AB29A4FBC2B7CF65FFF61216F5B0ED0FD1819ADAA30623"
+    }
+  ],
+  "documents": [
+    {
+      "path": "docs/p1-completion.md",
+      "sha256": "0537E881A56CB56E5B09F768C6C4570CBE399B38F648261FB374B8F268ABA703"
+    },
+    {
+      "path": "docs/p1-completion_zh.md",
+      "sha256": "1302B070343823F925FA07BECD67E4C9FA0E1F689AD1CFDCA20ADDD7114F70BC"
+    }
+  ]
+}
