@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml/badge.svg" alt="Windows x64 P0 evidence" /></a>
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml/badge.svg" alt="Linux x64 Native AOT" /></a>
-  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.402-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.402" />
+  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.404-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.404" />
 </p>
 
 > **🚧 In progress:** RustSharp is experimental. Compatibility is declared by named profiles, not by a claim of full Rust support. Unsupported source is rejected with diagnostics instead of being silently assigned C# or CLR semantics.
@@ -35,7 +35,7 @@ RustSharp is not a drop-in replacement for `rustc`. Full Rust compatibility, sta
 
 ## Quick start
 
-Install .NET SDK 10.0.402 first. The repository pins that version in [global.json](global.json) and disables roll-forward. Rust 1.98.0 is only required when running differential conformance work.
+Install .NET SDK 10.0.404 first. The repository pins that version in [global.json](global.json) and disables roll-forward. Rust 1.98.0 is only required when running differential conformance work.
 
 ```text
 git clone https://github.com/IoTSharp/RustSharp.git

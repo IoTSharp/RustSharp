@@ -3,6 +3,7 @@ param(
     [Parameter()][string] $RepositoryRoot = (Join-Path $PSScriptRoot '..'),
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{40}$')][string] $CandidateSha,
     [Parameter(Mandatory)][string] $ReportPath,
+    [Parameter()][string] $LegacyEvidenceDirectory,
     [Parameter()][ValidateRange(1, 300)][int] $DeadlineSeconds = 120
 )
 
@@ -27,6 +28,7 @@ $candidateTreeSha = $null
 $checkedFiles = 0
 $sourceMatches = $false
 $harnessError = $null
+$legacyExecution = $null
 $startedAt = [DateTimeOffset]::UtcNow
 $gitExecutable = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
@@ -213,6 +215,37 @@ try {
         }
     }
     $sourceMatches = $auditErrors.Count -eq 0
+    if ($LegacyEvidenceDirectory) {
+        $legacyDirectory = [IO.Path]::GetFullPath($LegacyEvidenceDirectory, $root)
+        $expectedDirectory = Join-Path ([IO.Path]::GetDirectoryName($reportFullPath)) 'legacy'
+        if ($legacyDirectory -cne $expectedDirectory -or [IO.Path]::GetRelativePath($root, $legacyDirectory).StartsWith('..', [StringComparison]::Ordinal)) {
+            throw 'Legacy executions must be stored beside the immutable regression audit.'
+        }
+        $legacyProfiles = @($suiteSpecs.profile) + 'safe-core-regression-v3'
+        $legacyReports = foreach ($profile in $legacyProfiles) {
+            Assert-Budget
+            $path = Join-Path $legacyDirectory ($profile + '.json')
+            $launchPath = Join-Path $legacyDirectory ($profile + '-launch.process.json')
+            foreach ($inputPath in @($path, $launchPath)) {
+                $inputFile = [IO.FileInfo]::new($inputPath)
+                if (-not $inputFile.Exists -or $inputFile.Length -lt 1 -or $inputFile.Length -gt 4MB -or
+                    ($inputFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Missing or invalid legacy execution input: $inputPath"
+                }
+            }
+            [ordered]@{
+                profile = $profile
+                reportSha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+                launchSha256 = (Get-FileHash -LiteralPath $launchPath -Algorithm SHA256).Hash
+            }
+        }
+        $compilerPath = Join-Path $root 'src/RustSharp.Cli/bin/Release/net10.0/rsc.dll'
+        $legacyExecution = [ordered]@{
+            runtimeIdentifier = [Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier
+            compilerSha256 = (Get-FileHash -LiteralPath $compilerPath -Algorithm SHA256).Hash
+            reports = @($legacyReports)
+        }
+    }
 }
 catch { $harnessError = $_.Exception.Message; $auditErrors.Add($harnessError) }
 finally {
@@ -230,6 +263,7 @@ finally {
         summary = @{ suites = $suiteRecords.Count; denominator = 60; passed = $passed; failed = 60 - $passed }
         suites = @($suiteRecords); processes = @($processRecords); cleanupComplete = $cleanupComplete; harnessError = $harnessError; errors = @($auditErrors)
     }
+    if ($null -ne $legacyExecution) { $report.legacyExecution = $legacyExecution }
     $directory = [IO.Path]::GetDirectoryName($reportFullPath)
     $null = [IO.Directory]::CreateDirectory($directory)
     $ownedTemporaryPath = Join-Path $directory ('.p1-regression-audit-' + [Guid]::NewGuid().ToString('N') + '.json.tmp')

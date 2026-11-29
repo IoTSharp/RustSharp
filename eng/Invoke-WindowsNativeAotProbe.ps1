@@ -789,8 +789,9 @@ try {
         $versionProbe.StandardErrorTruncated) {
         Stop-Blocked 'dotnet-sdk-unavailable' "The pinned .NET SDK could not be executed: $($versionProbe.CleanupDiagnostic)"
     }
-    if (-not $allowLocalSdkOverride -and $dotnetVersion -ne '10.0.400') {
-        Stop-Blocked 'dotnet-sdk-version-mismatch' "Expected .NET SDK 10.0.400, found '$dotnetVersion'."
+    $pinnedSdk = (Get-Content -LiteralPath (Join-Path $repoRoot 'global.json') -Raw | ConvertFrom-Json).sdk.version
+    if (-not $allowLocalSdkOverride -and $dotnetVersion -cne $pinnedSdk) {
+        Stop-Blocked 'dotnet-sdk-version-mismatch' "Expected .NET SDK $pinnedSdk, found '$dotnetVersion'."
     }
 
     $tempDirectory = Join-Path ([IO.Path]::GetTempPath()) "rustsharp-windows-aot-$PID-$([Guid]::NewGuid().ToString('N'))"

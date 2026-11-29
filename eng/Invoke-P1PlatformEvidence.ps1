@@ -27,7 +27,7 @@ param(
     [int] $TotalTimeoutMinutes = 30,
 
     [Parameter()]
-    [string] $SdkVersion = '10.0.401'
+    [string] $SdkVersion
 )
 
 Set-StrictMode -Version 3.0
@@ -38,6 +38,9 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 }
 
 $scriptRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if ([string]::IsNullOrEmpty($SdkVersion)) {
+    $SdkVersion = (Get-Content -LiteralPath (Join-Path $scriptRoot 'global.json') -Raw | ConvertFrom-Json).sdk.version
+}
 $manifestPath = Join-Path $scriptRoot 'tools/RustSharp.Conformance/fixtures/p1-differential-v2-manifest.json'
 $cliPath = Join-Path $scriptRoot 'src/RustSharp.Cli/bin/Release/net10.0/rsc.dll'
 $ilVerifyScript = Join-Path $scriptRoot 'eng/Invoke-ILVerify.ps1'

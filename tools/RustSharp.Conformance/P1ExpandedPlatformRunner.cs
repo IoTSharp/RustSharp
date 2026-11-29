@@ -86,11 +86,8 @@ internal static class P1ExpandedPlatformRunner
         string pwshPath = ResolveToolPath("RUSTSHARP_P1_PWSH_PATH", OperatingSystem.IsWindows() ? @"C:\Program Files\PowerShell\7\pwsh.exe" : "pwsh");
         string cliPath = ResolveCliPath(root);
         string compilerSha256 = ComputeSha256IfPresent(cliPath);
-        // Keep SDK/tool probing outside the repository tree. The repository
-        // global.json pins an SDK that may be unavailable on a validation
-        // host, while `dotnet tool run` discovers its manifest from the
-        // current directory. Copy the frozen manifest into this task-owned
-        // directory so both concerns remain bounded and reproducible.
+        // Run the local tool from the owned directory with the same SDK and
+        // manifest used by the candidate's tool restore.
         string runDirectory = Path.Combine(Path.GetTempPath(), ".run-p1-platform-v2-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N"));
         string toolWorkingDirectory = Path.Combine(runDirectory, "tooling");
         string toolManifestPath = Path.Combine(toolWorkingDirectory, ".config", "dotnet-tools.json");
@@ -99,6 +96,7 @@ internal static class P1ExpandedPlatformRunner
         {
             Directory.CreateDirectory(Path.GetDirectoryName(toolManifestPath)!);
             File.Copy(Path.Combine(root, ".config", "dotnet-tools.json"), toolManifestPath, overwrite: true);
+            File.Copy(Path.Combine(root, "global.json"), Path.Combine(toolWorkingDirectory, "global.json"), overwrite: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {

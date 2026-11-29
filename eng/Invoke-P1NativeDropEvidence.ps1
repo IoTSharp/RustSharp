@@ -215,10 +215,15 @@ try {
     $directory=Resolve-OwnedPath $directory
     if([IO.Directory]::Exists($directory)){throw 'An exclusive fresh native Drop receipt directory is required.'}
     [IO.Directory]::CreateDirectory($directory)|Out-Null
-    $env:RUSTSHARP_NATIVE_AOT_SDK_VERSION='10.0.401'
+    $sdk = (Read-Report 'global.json' 4096).sdk
+    $sdkVersion = [string]$sdk.version
+    if ($sdkVersion -cnotmatch '^\d+\.\d+\.\d+$' -or $sdk.rollForward -cne 'disable' -or $sdk.allowPrerelease -cne $false) {
+        throw 'Native Drop requires an exact stable SDK pin in global.json.'
+    }
+    $env:RUSTSHARP_NATIVE_AOT_SDK_VERSION = $sdkVersion
     $env:RUSTSHARP_DOTNET_PATH=$dotnet
     $env:RUSTSHARP_RUSTC_PATH=$rustc
-    Launch 'fresh-release' $pwsh @('-NoLogo','-NoProfile','-File','eng/Invoke-P1ReleaseBuild.ps1','-CandidateSha',$CandidateSha,'-SdkVersion','10.0.401','-DotNetPath',$dotnet,'-ReportPath',$buildPath) 750
+    Launch 'fresh-release' $pwsh @('-NoLogo','-NoProfile','-File','eng/Invoke-P1ReleaseBuild.ps1','-CandidateSha',$CandidateSha,'-SdkVersion',$sdkVersion,'-DotNetPath',$dotnet,'-ReportPath',$buildPath) 750
     Launch 'snapshot' $pwsh @('-NoLogo','-NoProfile','-File','eng/Get-P1SourceSnapshot.ps1','-CandidateSha',$CandidateSha,'-EvidencePath',$snapshotPath,'-DeadlineSeconds','90') 100
     $build = Read-Report $buildPath
     $snapshot = Read-Report $snapshotPath
