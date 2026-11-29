@@ -414,7 +414,7 @@ function Test-P1LegacyExecutionEvidence($Audit, [string] $LegacyDirectory, [stri
                 $expectedCaseStatus = if ($transition) { 'failed' } else { 'passed' }
                 if (-not $seen.Add($id) -or $frozen.Count -ne 1 -or (Get-P1Property $case 'status') -cne $expectedCaseStatus -or
                     $source -cne $expectedSource) { throw "Legacy case '$id' does not match its frozen identity and result." }
-                $requiredSteps = if ($isPlatform) { @('coreClrCompile','coreClrRun','ilVerify','nativeAotPublish','nativeAotRun') } else { @('rustSharpCheck') }
+                [string[]]$requiredSteps = if ($isPlatform) { @('coreClrCompile','coreClrRun','ilVerify','nativeAotPublish','nativeAotRun') } else { @('rustSharpCheck') }
                 if ($transition) { $requiredSteps += @('rustcCompile','rustSharpCompile') }
                 if ($isSuccessor -and $transitions.Contains($id)) { $requiredSteps += @('rustcCompile','rustcRun','rustSharpCompile','rustSharpRun') }
                 foreach ($step in $requiredSteps) {

@@ -47,6 +47,7 @@ try {
             # v2 records two historical rejection expectations that became executable in v3.
             # The suite gate checks both raw reports and the exact transitioned cases.
             if ($invocation.name -ceq 'safe-core-regression-v2' -and
+                $_.Exception.Message -match '^Process \d+ exited with code 1\.$' -and
                 [IO.File]::Exists((Join-Path $captureDirectory 'safe-core-regression-v2.json'))) { continue }
             $failures.Add($invocation.name + ': ' + $_.Exception.Message)
             Write-Warning $failures[$failures.Count - 1]
