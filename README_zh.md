@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml/badge.svg" alt="Windows x64 P0 证据" /></a>
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml/badge.svg" alt="Linux x64 Native AOT" /></a>
-  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.400-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.400" />
+  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.402-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.402" />
 </p>
 
 > **🚧 进行中：** RustSharp 仍处于实验阶段。兼容性由具名配置档定义，而不是宣称完整支持 Rust。超出配置档范围的源码会给出诊断，不会被静默赋予 C# 或 CLR 语义。
@@ -35,7 +35,7 @@ RustSharp 不是 `rustc` 的直接替代品。完整 Rust 兼容性、标准库�
 
 ## 快速开始
 
-请先安装 .NET SDK 10.0.400。仓库在 [global.json](global.json) 中固定该版本，并禁用了 roll-forward。只有运行差异一致性工作时才需要 Rust 1.98.0。
+请先安装 .NET SDK 10.0.402。仓库在 [global.json](global.json) 中固定该版本，并禁用了 roll-forward。只有运行差异一致性工作时才需要 Rust 1.98.0。
 
 ```text
 git clone https://github.com/IoTSharp/RustSharp.git

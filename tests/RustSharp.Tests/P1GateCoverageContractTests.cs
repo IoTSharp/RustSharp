@@ -8,7 +8,7 @@ internal static class P1GateCoverageContractTests
 {
     private const string Candidate = "1111111111111111111111111111111111111111";
     private const string Tree = "2222222222222222222222222222222222222222";
-    private static string Root => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+    private static string Root => FindRepositoryRoot();
     private static string Text => File.ReadAllText(Path.Combine(Root, "tools/RustSharp.Conformance/fixtures", P1GateCoverageContract.ManifestFileName));
     public static IReadOnlyList<TestCase> All { get; } =
     [
@@ -23,6 +23,22 @@ internal static class P1GateCoverageContractTests
         new("P1-GATE.01 rejects counterfeit platform and absent owned worker records", PlatformAsync),
         new("P1-GATE.01 bounds strict JSON source inventories and cancellation", BoundsAsync),
     ];
+
+    private static string FindRepositoryRoot()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        foreach (string seed in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            DirectoryInfo? directory = new(Path.GetFullPath(seed));
+            for (int depth = 0; depth < 16 && directory is not null; depth++, directory = directory.Parent)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                if (File.Exists(Path.Combine(directory.FullName, "RustSharp.slnx"))) return directory.FullName;
+            }
+        }
+
+        throw new DirectoryNotFoundException("The RustSharp repository root could not be located from the bounded test roots.");
+    }
 
     private static P1GateCoverageContract.Manifest Parse() => P1GateCoverageContract.ParseManifest(Text, Root);
     private static JsonObject Node() => JsonNode.Parse(Text)!.AsObject();
@@ -41,6 +57,13 @@ internal static class P1GateCoverageContractTests
         P1GateCoverageContract.HarnessSource constants = manifest.Requirements.Single(item => item.Id == "P1-REQ-015").HarnessSources.Single();
         AssertEx.Equal(16, constants.CaseIds.Count, "Const fixture array terminators must not truncate the C# All registrations.");
         AssertEx.True(constants.CaseIds.Contains("safe-core-mir constants inline const functions and bounded loops", StringComparer.Ordinal), "The required const-loop case must remain in the complete source registration.");
+        const string genericSource = "tests/RustSharp.Tests/SafeCoreGenericProfileTests.cs";
+        string actualGenericHash = P1GateCoverageContract.Hash(File.ReadAllText(Path.Combine(Root, genericSource)));
+        P1GateCoverageContract.HarnessSource generic = manifest.Requirements.Single(item => item.Id == "P1-REQ-004")
+            .HarnessSources.Single(item => item.File == genericSource);
+        AssertEx.Equal(actualGenericHash, generic.Sha256, "The recorded binding must name the actual generic CLI test source revision.");
+        AssertEx.Equal(generic.Sha256, manifest.Requirements.Single(item => item.Id == "P1-REQ-038")
+            .HarnessSources.Single(item => item.File == genericSource).Sha256);
         return Task.CompletedTask;
     }
     private static Task AggregateAsync()
@@ -68,7 +91,9 @@ internal static class P1GateCoverageContractTests
     [node => node["requirements"]![0]!["harnessSources"]!.AsArray().RemoveAt(0),
         node => node["requirements"]![8]!["harnessSources"]![0]!["caseIds"]![0] = "invented pass",
         node => node["requirements"]![8]!["harnessSources"]![0]!["caseIds"]![1] = node["requirements"]![8]!["harnessSources"]![0]!["caseIds"]![0]!.GetValue<string>(),
-        node => node["requirements"]![8]!["harnessSources"]![0]!["sha256"] = new string('0', 64),
+        node => node["requirements"]![3]!["harnessSources"]!.AsArray().Single(source =>
+            source!["file"]!.GetValue<string>() == "tests/RustSharp.Tests/SafeCoreGenericProfileTests.cs")!["sha256"] =
+                "61030413F0AB6139A0D9C35C2657C962C48F1DB86E7C01D31C3090EA42F8F26D",
         node => node["requirements"]![8]!["harnessSources"]![0]!["status"] = "passed",
         node => node["requirements"]![8]!["harnessSources"]!.AsArray().Add(node["requirements"]![8]!["harnessSources"]![0]!.DeepClone())]);
     private static Task CatalogueAsync() => MutationsAsync(

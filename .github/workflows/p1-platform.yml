@@ -23,6 +23,7 @@ jobs:
       - name: Set up .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
+          global-json-file: global.json
           dotnet-version: |
             10.0.400
             10.0.401
@@ -142,6 +143,7 @@ jobs:
       - name: Set up .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
+          global-json-file: global.json
           dotnet-version: |
             10.0.400
             10.0.401

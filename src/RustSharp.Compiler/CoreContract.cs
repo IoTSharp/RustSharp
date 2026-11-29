@@ -124,7 +124,10 @@ public static class CoreContract
                     issues.Add("$.testTargets contains an unbounded or invalid target.");
             }
             ExactStrings(root.GetProperty("evidenceRequiredFields"), ["leafId", "manifestSha256", "candidateSha", "tools", "runtimeIdentifier", "command", "denominator", "passed", "failed", "skipped", "timeResourceLimits", "cleanup", "failureReasons", "provenance"], issues, "$.evidenceRequiredFields", cancellationToken);
-            string contractHash = Hash(Encoding.UTF8.GetBytes(Canonicalize(root)));
+            using var canonical = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(canonical))
+                root.WriteTo(writer);
+            string contractHash = Convert.ToHexString(SHA256.HashData(canonical.GetBuffer().AsSpan(0, checked((int)canonical.Length))));
             if (!string.Equals(contractHash, FrozenContractSha256, StringComparison.Ordinal))
                 issues.Add("The frozen core-v1 canonical contract hash differs; create a new profile version for expansion.");
             return new(issues.Count == 0, Profile, LeafId, CaseDenominator, issues.Count == 0 ? verified : 0,
@@ -180,6 +183,5 @@ public static class CoreContract
     { if (!string.Equals(root.GetProperty(name).GetString(), expected, StringComparison.Ordinal)) issues.Add(path + " differs from the frozen value."); }
     private static void Equal(JsonElement root, string name, int expected, List<string> issues, string path)
     { if (root.GetProperty(name).GetInt32() != expected) issues.Add(path + " differs from the frozen value."); }
-    private static string Canonicalize(JsonElement root) => JsonSerializer.Serialize(root, new JsonSerializerOptions { WriteIndented = false });
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 }
