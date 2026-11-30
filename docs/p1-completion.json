@@ -924,7 +924,7 @@
   "manifests": [
     {
       "path": "tools/RustSharp.Conformance/fixtures/p1-gate-coverage-v1-manifest.json",
-      "sha256": "C77A0401C4942EEA167C2CB6D689AB7A87E1E0B40DF1797C4D0E837653C039BE"
+      "sha256": "3399F1F6A85DE4946C987788785BDB4ADBFD88548A5122CD27B13247E1DEAB40"
     },
     {
       "path": "tools/RustSharp.Conformance/fixtures/p1-expanded-suites-v2-manifest.json",

@@ -298,6 +298,77 @@ function Read-P1LegacyExecutionInput([string] $Path, [string] $ExpectedHash) {
     return ConvertFrom-P1StrictJson $bytes
 }
 
+function Assert-P1LegacyCaseExecution($Case, $Fixture, [string] $Profile, [bool] $Transition) {
+    $id = Get-P1Property $Fixture 'id'
+    $kind = Get-P1Property $Fixture 'kind'
+    $expectation = Get-P1Property $Fixture 'expectation'
+    $isPlatform = $Profile -ceq 'p1-platform-v1'
+    $isV1 = $Profile -ceq 'safe-core-regression-v1'
+    if (-not $expectation) {
+        $expectation = if ($kind -in @('compile-pass','compile-fail')) { $kind } else { 'run-pass' }
+    }
+    $expectedOutput = Get-P1Property $Fixture 'expectedOutput'
+    if ((Get-P1Property $Case 'expectedOutput') -cne $expectedOutput -or
+        (-not $isPlatform -and (Get-P1Property $Case 'kind') -cne $kind) -or
+        (-not $isPlatform -and -not $isV1 -and (Get-P1Property $Case 'expectation') -cne $expectation) -or
+        ($isV1 -and (Get-P1Property $Case 'oracleCompared') -cne $true)) {
+        throw "Legacy case '$id' expectation does not match the frozen manifest."
+    }
+
+    $runs = @()
+    if ($isPlatform) {
+        $steps = [ordered]@{ coreClrCompile=0; ilVerify=0; coreClrRun=0; nativeAotPublish=0; nativeAotRun=0 }
+        $runs = @('coreClrRun','nativeAotRun')
+    } else {
+        $steps = [ordered]@{ rustcCompile=0; rustSharpCheck=0; rustSharpCompile=0 }
+        if ($expectation -ceq 'run-pass') {
+            $steps['rustcRun'] = 0
+            $steps['rustSharpRun'] = 0
+            $runs = @('rustcRun','rustSharpRun')
+        } elseif (-not $Transition -and $expectation -in @('compile-fail','rustsharp-fail')) {
+            if ($expectation -ceq 'compile-fail') { $steps['rustcCompile'] = 1 }
+            $steps['rustSharpCheck'] = 1
+            if ($isV1) { $steps.Remove('rustSharpCompile') } else { $steps['rustSharpCompile'] = 1 }
+        }
+    }
+
+    $errors = [Collections.Generic.List[string]]::new()
+    foreach ($step in $steps.Keys) {
+        $process = Get-P1Property $Case $step
+        Test-P1ProcessEvidence $process "$id $step" $errors -LegacyPlatform:$isPlatform
+        $exit = Get-P1Property $process 'exitCode'
+        if (($exit -isnot [int] -and $exit -isnot [long]) -or $exit -ne $steps[$step] -or
+            (Get-P1Property $process 'standardOutput') -isnot [string] -or
+            (Get-P1Property $process 'standardError') -isnot [string]) {
+            $errors.Add("$id $step has invalid exit or output evidence.")
+        }
+        if ($steps[$step] -eq 1) {
+            $stderr = [string](Get-P1Property $process 'standardError')
+            if ($isV1) {
+                $diagnostic = Get-P1Property $Fixture 'diagnosticContains'
+                $stdout = Get-P1NormalizedOutput $process
+                if ($diagnostic -and -not ($stdout.Contains($diagnostic, [StringComparison]::Ordinal) -or
+                    $stderr.Contains($diagnostic, [StringComparison]::Ordinal))) {
+                    $errors.Add("$id $step is missing diagnostic text '$diagnostic'.")
+                }
+            } else {
+                $field = if ($step -ceq 'rustcCompile') { 'rustcDiagnostic' } else { 'rustSharpDiagnostic' }
+                $diagnostic = Get-P1Property $Fixture $field
+                if (-not $diagnostic -or -not ($stderr.Contains("error[${diagnostic}]:", [StringComparison]::Ordinal) -or
+                    $stderr.Contains("error ${diagnostic}:", [StringComparison]::Ordinal))) {
+                    $errors.Add("$id $step is missing diagnostic '$diagnostic'.")
+                }
+            }
+        }
+        if ($step -cin $runs -and ($expectedOutput -isnot [string] -or
+            (Get-P1NormalizedOutput $process) -cne $expectedOutput -or
+            (Get-P1Property $process 'standardError') -cne '')) {
+            $errors.Add("$id $step output differs from the frozen expectation.")
+        }
+    }
+    if ($errors.Count -gt 0) { throw ($errors -join ' ') }
+}
+
 function Test-P1LegacyExecutionEvidence($Audit, [string] $LegacyDirectory, [string] $CandidateSha, [string] $Rid, $Build, [string] $Root) {
     $errors = [Collections.Generic.List[string]]::new()
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -401,7 +472,10 @@ function Test-P1LegacyExecutionEvidence($Audit, [string] $LegacyDirectory, [stri
                 }
             }
             $cases = @(Get-P1Property $report 'cases')
-            $frozenCases = if ($isSuccessor) { @(Get-P1Property (ConvertFrom-P1StrictJson $manifestBytes) 'cases') } else { @(Get-P1Property $suite[0] 'cases') }
+            $frozenCases = @(Get-P1Property (ConvertFrom-P1StrictJson $manifestBytes) 'cases')
+            if ($isPlatform) {
+                $frozenCases = @($frozenCases | Where-Object { (Get-P1Property $_ 'expectation') -in @($null,'run-pass') })
+            }
             if ($cases.Count -ne $spec.denominator -or $frozenCases.Count -ne $spec.denominator) { throw 'Legacy case denominator changed.' }
             $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             foreach ($case in $cases) {
@@ -409,28 +483,15 @@ function Test-P1LegacyExecutionEvidence($Audit, [string] $LegacyDirectory, [stri
                 $id = [string](Get-P1Property $case 'id')
                 $frozen = @($frozenCases | Where-Object { (Get-P1Property $_ 'id') -ceq $id })
                 $source = Get-P1Property $case $(if ($isSuccessor -or $isHistoricalV2) { 'file' } else { 'source' })
-                $expectedSource = Get-P1Property $frozen[0] $(if ($isSuccessor) { 'file' } else { 'source' })
+                $expectedSource = Get-P1Property $frozen[0] 'file'
                 $transition = $isHistoricalV2 -and $transitions.Contains($id)
                 $expectedCaseStatus = if ($transition) { 'failed' } else { 'passed' }
                 if (-not $seen.Add($id) -or $frozen.Count -ne 1 -or (Get-P1Property $case 'status') -cne $expectedCaseStatus -or
                     $source -cne $expectedSource) { throw "Legacy case '$id' does not match its frozen identity and result." }
-                [string[]]$requiredSteps = if ($isPlatform) { @('coreClrCompile','coreClrRun','ilVerify','nativeAotPublish','nativeAotRun') } else { @('rustSharpCheck') }
-                if ($transition) { $requiredSteps += @('rustcCompile','rustSharpCompile') }
-                if ($isSuccessor -and $transitions.Contains($id)) { $requiredSteps += @('rustcCompile','rustcRun','rustSharpCompile','rustSharpRun') }
-                foreach ($step in $requiredSteps) {
-                    $process = Get-P1Property $case $step
-                    if ((Get-P1Property $process 'processId') -le 0 -or (Get-P1Property $process 'parentProcessId') -le 0 -or
-                        -not (Get-P1Property $process 'startedAtUtc') -or -not (Get-P1Property $process 'commandLine') -or
-                        (Get-P1Property $process 'termination') -cne 'exited' -or (Get-P1Property $process 'cleanupIncomplete') -cne $false -or
-                        (Get-P1Property $process 'outputTruncated') -cne $false -or (Get-P1Property $process 'outputReadTimedOut') -cne $false -or
-                        (($isPlatform -or $transition -or ($isSuccessor -and $transitions.Contains($id))) -and
-                            (Get-P1Property $process 'exitCode') -cne 0)) { throw "Legacy case '$id' process evidence is invalid for $step." }
-                }
+                Assert-P1LegacyCaseExecution $case $frozen[0] $profile $transition
                 if ($isSuccessor -and $transitions.Contains($id)) {
                     if ((Get-P1Property $case 'expectation') -cne 'run-pass' -or
-                        (Get-P1Property $frozen[0] 'expectedOutput') -cne $transitions[$id] -or
-                        (Get-P1NormalizedOutput (Get-P1Property $case 'rustcRun')) -cne $transitions[$id] -or
-                        (Get-P1NormalizedOutput (Get-P1Property $case 'rustSharpRun')) -cne $transitions[$id]) { throw "Successor case '$id' did not produce its frozen output." }
+                        (Get-P1Property $frozen[0] 'expectedOutput') -cne $transitions[$id]) { throw "Successor case '$id' does not declare its frozen output." }
                     $successorCases[$id] = $case
                 }
                 if ($transition) {

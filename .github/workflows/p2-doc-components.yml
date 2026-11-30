@@ -24,14 +24,14 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.400
+          global-json-file: global.json
       - name: Native documentation components and exact candidate evidence
         shell: pwsh
         timeout-minutes: 22
         env:
           CANDIDATE_SHA: ${{ github.sha }}
           TOOL_RID: ${{ matrix.rid }}
-        run: ./artifacts/p2-supervision/documentation-native-ci-v1/Invoke-DocumentationNativeCi.ps1
+        run: ./eng/Invoke-DocumentationNativeCi.ps1
       - name: Native Linux same-process documentation resource evidence
         if: matrix.rid == 'linux-x64'
         shell: pwsh
