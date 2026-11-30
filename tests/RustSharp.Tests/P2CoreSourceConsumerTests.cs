@@ -85,6 +85,8 @@ internal static class P2CoreSourceConsumerTests
             "hash::write_bool:Function", "hash::write_i32:Function", "hash::write_u32:Function", "hash::write_usize:Function",
             "iter:Module", "iter::Iterator:Trait", "iter::IntoIterator:Trait", "iter::Once:Struct", "iter::Map:Struct",
             "iter::Iterator::Item:TypeAlias",
+            "iter::Iterator::next:Function", "iter::IntoIterator::Item:TypeAlias",
+            "iter::IntoIterator::IntoIter:TypeAlias", "iter::IntoIterator::into_iter:Function",
             "iter::empty:Function", "iter::once:Function", "iter::next:Function", "iter::into_iter:Function", "iter::map:Function", "iter::next_map:Function",
             "iter::Chain:Struct", "iter::MapChain:Struct", "iter::chain:Function", "iter::next_chain:Function", "iter::map_chain:Function", "iter::next_map_chain:Function",
             "option:Module", "option::Option:Enum", "option::Option::None:EnumVariant", "option::Option::Some:EnumVariant",
@@ -249,7 +251,13 @@ internal static class P2CoreSourceConsumerTests
             """, SafeCoreGenericDiagnosticCodes.BodyMismatch);
         Reject("""
             fn main() { let overflow: i32 = 2147483648; }
-            """, SafeCoreGenericDiagnosticCodes.BodyMismatch);
+            """, "RSCORE1002");
+        Reject("""
+            fn main() { let overflow = 4294967295u32 + 1u32; }
+            """, "RSCORE1002");
+        Reject("""
+            fn main() { let overflow = 18446744073709551616usize; }
+            """, "RSCORE1002");
         Reject("""
             fn main() { let invalid: bool = 1u32 as bool; }
             """, "RSCORE1001");

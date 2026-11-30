@@ -9,6 +9,7 @@ internal static class P2CoreTraitMethodTests
     public static IReadOnlyList<TestCase> All { get; } =
     [
         new("core-v1 generated trait methods execute their selected implementation", RunsSelectedImplementationAsync),
+        new("core-v1 generated trait methods specialize a generic implementation head", RunsGenericImplementationAsync),
         new("core-v1 generated trait methods reject invalid declarations and calls", RejectsInvalidImplementationsAsync),
     ];
 
@@ -44,6 +45,46 @@ internal static class P2CoreTraitMethodTests
             item.Declaration.Name == "invoke" && item.Instance.Arguments.Single().Equals(RustType.Bool));
         AssertEx.False(integer.Calls.Values.Single().FunctionId == boolean.Calls.Values.Single().FunctionId);
 
+        await RunGeneratedAsync(source, input, output, directory, "11\n42\n11\n42\n", token).ConfigureAwait(false);
+    });
+
+    private static Task RunsGenericImplementationAsync() => P2CoreSourceConsumerTests.WithWorkspaceAsync(async (directory, token) =>
+    {
+        string input = Path.Combine(directory, "impl.rs");
+        string output = Path.Combine(directory, "impl.dll");
+        const string source = """
+            struct Pair<A, B> { first: A, second: B }
+            trait RoundTrip { fn round_trip(value: Self) -> Self; }
+            fn identity<T>(value: T) -> T { value }
+            impl<B, A> RoundTrip for Pair<A, B> {
+                fn round_trip(value: Pair<A, B>) -> Pair<A, B> { identity(value) }
+            }
+            fn relay<T: RoundTrip>(value: T) -> T { <T as RoundTrip>::round_trip(value) }
+            fn main() {
+                let a = relay(Pair { first: 25, second: true });
+                let b = relay(Pair { first: false, second: 74 });
+                println!("{}", a.first);
+                println!("{}", a.second);
+                println!("{}", b.first);
+                println!("{}", b.second);
+            }
+            """;
+        SafeCoreSyntaxResult syntax = SafeCoreSyntax.Parse(source, input, null, token);
+        SafeCoreGenericAnalysisResult analysis = SafeCoreGenericAnalysis.Check(syntax,
+            new SafeCoreGenericAnalysisOptions { EnableCoreEnums = true }, token);
+        AssertEx.True(analysis.IsSuccessful, string.Join(" | ", analysis.Diagnostics));
+        SafeCoreGenericSpecialization[] methods = analysis.Program!.Specializations.Where(static item =>
+            item.Declaration.Name == "round_trip").ToArray();
+        AssertEx.Equal(2, methods.Length);
+        AssertEx.True(methods.Any(static method => method.Instance.Arguments.SequenceEqual([RustType.Bool, RustType.I32])));
+        AssertEx.True(methods.Any(static method => method.Instance.Arguments.SequenceEqual([RustType.I32, RustType.Bool])));
+        AssertEx.True(methods.All(static method => method.Calls.Values.Single().FunctionId == "crate::identity"));
+        await RunGeneratedAsync(source, input, output, directory, "25\ntrue\nfalse\n74\n", token).ConfigureAwait(false);
+    });
+
+    private static async Task RunGeneratedAsync(string source, string input, string output, string directory, string expected,
+        CancellationToken token)
+    {
         File.WriteAllText(input, source);
         CompilationResult result = CompilerDriver.CompileFile(input, output,
             profile: CompilationProfile.SafeCoreGenericsCore, cancellationToken: token);
@@ -55,8 +96,8 @@ internal static class P2CoreTraitMethodTests
             token).ConfigureAwait(false);
         AssertEx.True(process.Succeeded && !process.OutputTruncated && !process.OutputReadTimedOut &&
             !process.OutputDrainTimedOut && !process.ProcessTreeCleanupIncomplete, process.StandardOutput + process.StandardError);
-        AssertEx.Equal("11\n42\n11\n42\n", process.StandardOutput.Replace("\r\n", "\n", StringComparison.Ordinal));
-    });
+        AssertEx.Equal(expected, process.StandardOutput.Replace("\r\n", "\n", StringComparison.Ordinal));
+    }
 
     private static Task RejectsInvalidImplementationsAsync() => P2CoreSourceConsumerTests.WithWorkspaceAsync((directory, token) =>
     {
@@ -125,6 +166,14 @@ internal static class P2CoreTraitMethodTests
             fn invoke<T: Probe>(value: T) -> bool { <T as Probe>::probe(value) }
             fn main() { invoke(true); }
             """, SafeCoreGenericDiagnosticCodes.Trait, "cannot prove");
+        Reject("""
+            struct Pair<A, B> { first: A, second: B }
+            trait Probe { fn probe(value: Self) -> bool; }
+            impl<B, A> Probe for Pair<A, B> {
+                fn probe(value: Pair<B, A>) -> bool { true }
+            }
+            fn main() {}
+            """, SafeCoreGenericDiagnosticCodes.Trait, "parameter");
         return Task.CompletedTask;
 
         void Reject(string source, string code, string message)

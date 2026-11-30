@@ -534,7 +534,7 @@ public static partial class SafeCoreGenericAnalysis
             var traitImplementation = new GenericTraitImplementation(id, trait, target, definition.Parameters, obligations);
             implementations.Add(traitImplementation);
             if (enableCoreEnums) BindAssociatedTypes(node, definition, traitDefinition, traitImplementation);
-            BindTraitMethods(node, id, traitDefinition, target, definition.Parameters.Length != 0);
+            BindTraitMethods(node, traitDefinition, traitImplementation);
         }
 
         private ImmutableArray<GenericTraitObligation> Bounds(SafeCoreHirNode node, Declaration owner)
@@ -589,6 +589,9 @@ public static partial class SafeCoreGenericAnalysis
                     type = node.ChildIds.Count == 1 && !node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.HasTrailingComma)
                         ? Type(Child(node, 0), owner, depth + 1)
                         : Tuple([.. Parts(node).Select(part => Type(part, owner, depth + 1))]);
+                    break;
+                case N.PathType when enableCoreEnums && owner.Node.Kind == N.Trait && node.Name == TraitSelfParameter:
+                    type = RustType.Parameter(TraitSelfParameter);
                     break;
                 case N.PathType:
                     var arguments = ImmutableArray.CreateBuilder<RustType>();

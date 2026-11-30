@@ -506,7 +506,7 @@ public static partial class SafeCoreGenericAnalysis
                 if (constants.TryGetValue(node.ChildIds[0], out int value))
                 {
                     if (node.Value == "-" && value == int.MinValue)
-                        Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Constant negation overflows i32.");
+                        Fail(node, OverflowDiagnostic, "Constant negation overflows i32.");
                     constants[node.Id] = node.Value == "-" ? -value : ~value;
                 }
                 if (node.Value == "!" && unsignedConstants.TryGetValue(node.ChildIds[0], out ulong unsigned))
@@ -572,7 +572,7 @@ public static partial class SafeCoreGenericAnalysis
                 if (node.Value is "+" or "-" or "*" && constants.TryGetValue(left.Id, out int a) && constants.TryGetValue(right.Id, out int b))
                 {
                     long result = node.Value switch { "+" => (long)a + b, "-" => (long)a - b, _ => (long)a * b };
-                    if (result is < int.MinValue or > int.MaxValue) Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Constant arithmetic overflows i32.");
+                    if (result is < int.MinValue or > int.MaxValue) Fail(node, OverflowDiagnostic, "Constant arithmetic overflows i32.");
                     constants[node.Id] = (int)result;
                 }
                 if (node.Value is "+" or "-" or "*" && unsignedConstants.TryGetValue(left.Id, out ulong first) &&
@@ -668,6 +668,8 @@ public static partial class SafeCoreGenericAnalysis
                 owner.traits.Prove(new GenericTraitObligation(trait, value), definition.Bounds);
             }
 
+            private string OverflowDiagnostic => owner.enableCoreEnums ? "RSCORE1002" : SafeCoreGenericDiagnosticCodes.BodyMismatch;
+
             private int Integer(SafeCoreHirNode node, bool negative)
             {
                 string text = node.Value ?? string.Empty;
@@ -688,7 +690,7 @@ public static partial class SafeCoreGenericAnalysis
                     if (digit < 0 || digit >= radix) Unsupported(node);
                     value = value * radix + digit;
                     if (value > (negative ? 2147483648L : int.MaxValue))
-                        Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Integer literal is outside i32 range.");
+                        Fail(node, OverflowDiagnostic, "Integer literal is outside i32 range.");
                 }
                 return (int)(negative ? -value : value);
             }

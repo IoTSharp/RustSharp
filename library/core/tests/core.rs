@@ -49,8 +49,12 @@ fn error_code(error: bool) -> i32 {
     if error { 2 } else { 1 }
 }
 
-fn checked_item<I: iter::Iterator>(state: I, item: <I as iter::Iterator>::Item) -> <I as iter::Iterator>::Item {
-    item
+fn trait_next<I: iter::Iterator>(state: I) -> (Option<<I as iter::Iterator>::Item>, I) {
+    <I as iter::Iterator>::next(state)
+}
+
+fn trait_into_iter<I: iter::IntoIterator>(state: I) -> <I as iter::IntoIterator>::IntoIter {
+    <I as iter::IntoIterator>::into_iter(state)
 }
 
 fn basic_values() {
@@ -154,10 +158,10 @@ fn mapped_iteration() {
     let chain = iter::chain(iter::once(2), iter::once(3));
     let mapped_chain = iter::map_chain(chain, double_with_trace);
     println!("chain constructed");
-    let chain_first = iter::next_map_chain(iter::into_iter(mapped_chain));
+    let chain_first = trait_next(trait_into_iter(mapped_chain));
     let item: <iter::MapChain<i32, i32> as iter::Iterator>::Item = chain_first.0.unwrap_or(0);
-    println!("{}", checked_item(iter::once(0), item));
-    let chain_second = iter::next_map_chain(chain_first.1);
+    println!("{}", item);
+    let chain_second = trait_next(chain_first.1);
     println!("{}", chain_second.0.unwrap_or(0));
     let chain_end = iter::next_map_chain(chain_second.1);
     println!("{}", option::is_some(chain_end.0));

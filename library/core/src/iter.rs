@@ -3,10 +3,18 @@ use crate::option::Option;
 /// Associates a core-v1 iterator state with its item type.
 pub trait Iterator {
     type Item;
+
+    /// Pulls one item and returns the advanced state.
+    fn next(state: Self) -> (Option<Self::Item>, Self);
 }
 
-/// Marks states supported by the consuming into_iter adapter.
-pub trait IntoIterator {}
+/// Converts a value into an iterator state.
+pub trait IntoIterator {
+    type Item;
+    type IntoIter;
+
+    fn into_iter(source: Self) -> Self::IntoIter;
+}
 
 /// A source-level iterator with at most one item.
 pub struct Once<T> {
@@ -31,14 +39,65 @@ pub struct MapChain<T, U> {
     mapper: fn(T) -> U,
 }
 
-impl<T> Iterator for Once<T> { type Item = T; }
-impl<T, U> Iterator for Map<T, U> { type Item = U; }
-impl<T> Iterator for Chain<T> { type Item = T; }
-impl<T, U> Iterator for MapChain<T, U> { type Item = U; }
-impl<T> IntoIterator for Once<T> {}
-impl<T, U> IntoIterator for Map<T, U> {}
-impl<T> IntoIterator for Chain<T> {}
-impl<T, U> IntoIterator for MapChain<T, U> {}
+impl<T> Iterator for Once<T> {
+    type Item = T;
+
+    fn next(state: Once<T>) -> (Option<T>, Once<T>) {
+        crate::iter::next(state)
+    }
+}
+
+impl<T, U> Iterator for Map<T, U> {
+    type Item = U;
+
+    fn next(state: Map<T, U>) -> (Option<U>, Map<T, U>) {
+        next_map(state)
+    }
+}
+
+impl<T> Iterator for Chain<T> {
+    type Item = T;
+
+    fn next(state: Chain<T>) -> (Option<T>, Chain<T>) {
+        next_chain(state)
+    }
+}
+
+impl<T, U> Iterator for MapChain<T, U> {
+    type Item = U;
+
+    fn next(state: MapChain<T, U>) -> (Option<U>, MapChain<T, U>) {
+        next_map_chain(state)
+    }
+}
+
+impl<T> IntoIterator for Once<T> {
+    type Item = T;
+    type IntoIter = Once<T>;
+
+    fn into_iter(source: Once<T>) -> Once<T> { source }
+}
+
+impl<T, U> IntoIterator for Map<T, U> {
+    type Item = U;
+    type IntoIter = Map<T, U>;
+
+    fn into_iter(source: Map<T, U>) -> Map<T, U> { source }
+}
+
+impl<T> IntoIterator for Chain<T> {
+    type Item = T;
+    type IntoIter = Chain<T>;
+
+    fn into_iter(source: Chain<T>) -> Chain<T> { source }
+}
+
+impl<T, U> IntoIterator for MapChain<T, U> {
+    type Item = U;
+    type IntoIter = MapChain<T, U>;
+
+    fn into_iter(source: MapChain<T, U>) -> MapChain<T, U> { source }
+}
 
 pub fn empty<T>() -> Once<T> {
     Once { item: Option::None }

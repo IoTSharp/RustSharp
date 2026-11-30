@@ -8,10 +8,11 @@ public static partial class SafeCoreGenericAnalysis
     private sealed partial class Checker
     {
         private const string ProjectionPrefix = "$associated:";
-        private readonly Dictionary<string, AssociatedImplementation> associatedTypes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Dictionary<string, RustType>> associatedTypes = new(StringComparer.Ordinal);
         private bool hasProjections;
 
-        private sealed record AssociatedImplementation(GenericTraitImplementation Template, Dictionary<string, RustType> Types);
+        private sealed record TraitSlotInstance(GenericTraitImplementation Implementation, RustType Self,
+            IReadOnlyDictionary<string, RustType> Bindings);
 
         private void BindAssociatedTypes(SafeCoreHirNode implementation, Declaration owner,
             Declaration trait, GenericTraitImplementation template)
@@ -35,18 +36,20 @@ public static partial class SafeCoreGenericAnalysis
             }
             if (assignments.Count != slots.Count)
                 Fail(implementation, SafeCoreGenericDiagnosticCodes.Trait, "The implementation must assign each associated type declared by its trait.");
-            if (assignments.Count != 0) associatedTypes.Add(template.Id, new(template, assignments));
+            if (assignments.Count != 0) associatedTypes.Add(template.Id, assignments);
         }
 
         private RustType ProjectionType(SafeCoreHirNode node, Declaration owner, int depth)
         {
-            if (owner.Node.Kind is not (N.Function or N.Implementation))
-                Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Associated type projections are supported in function types and associated type assignments.");
+            if (owner.Node.Kind is not (N.Function or N.Implementation or N.Trait))
+                Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Associated type projections are supported in function and trait method types and associated type assignments.");
             RustType self = Type(Child(node, 0), owner, depth + 1);
             string trait = Trait(Child(node, 1));
             if (!Parts(definitions[trait].Node).Any(part => part.Kind == N.AssociatedType && part.Name == node.Name))
                 Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected trait has no associated type with this name.");
-            if (HasParameter(self, depth + 1) && !owner.Bounds.Any(bound => bound.Trait == trait && bound.Target.Equals(self)))
+            bool traitSelf = owner.Node.Kind == N.Trait && self.Kind == RustTypeKind.Parameter &&
+                self.Name == TraitSelfParameter && Key(owner.Node.DeclaredSymbol!) == trait;
+            if (!traitSelf && HasParameter(self, depth + 1) && !owner.Bounds.Any(bound => bound.Trait == trait && bound.Target.Equals(self)))
                 Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The projected self type requires the associated type's trait bound.");
 
             hasProjections = true;
@@ -71,29 +74,53 @@ public static partial class SafeCoreGenericAnalysis
             }
         }
 
-        private RustType NormalizeAssociatedType(RustType type, SafeCoreHirNode node, int depth)
+        private RustType InstantiateTraitSlot(RustType templateType, string trait, RustType selfType,
+            SafeCoreHirNode source, GenericTraitImplementation? implementation = null,
+            IReadOnlyDictionary<string, RustType>? implBindings = null)
+        {
+            Step(source);
+            var substitutions = new Dictionary<string, RustType>(StringComparer.Ordinal) { [TraitSelfParameter] = selfType };
+            RustType type = GenericTypes.Substitute(templateType, substitutions, budget, 0);
+            TraitSlotInstance? context = implementation is not null && implementation.Trait == trait
+                ? new(implementation, selfType, implBindings ?? ImmutableDictionary<string, RustType>.Empty)
+                : null;
+            return NormalizeAssociatedType(type, source, 0, context);
+        }
+
+        private RustType NormalizeAssociatedType(RustType type, SafeCoreHirNode node, int depth,
+            TraitSlotInstance? context = null)
         {
             if (!hasProjections) return type;
             Step(node, depth);
             if (type.Arguments.Length == 0) return type;
-            ImmutableArray<RustType> arguments = [.. type.Arguments.Select(argument => NormalizeAssociatedType(argument, node, depth + 1))];
-            if (!type.Name.StartsWith(ProjectionPrefix, StringComparison.Ordinal) || HasParameter(arguments[0], depth + 1))
-                return arguments.SequenceEqual(type.Arguments) ? type : RustType.Named(type.Name, arguments.ToArray());
+            ImmutableArray<RustType> arguments = [.. type.Arguments.Select(argument => NormalizeAssociatedType(argument, node, depth + 1, context))];
+            RustType rebound = arguments.SequenceEqual(type.Arguments) ? type : RustType.Named(type.Name, arguments.ToArray());
+            if (!type.Name.StartsWith(ProjectionPrefix, StringComparison.Ordinal)) return rebound;
 
             int separator = type.Name.LastIndexOf('|');
             string trait = type.Name[ProjectionPrefix.Length..separator];
             string member = type.Name[(separator + 1)..];
-            string id = traits.Resolve(new(trait, arguments[0]), depth + 1);
-            if (!associatedTypes.TryGetValue(id, out AssociatedImplementation? implementation))
-                Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected implementation declares no associated types.");
-            if (!implementation.Types.TryGetValue(member, out RustType? assignment))
-                Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected implementation does not assign the requested associated type.");
+            if (context is not null && context.Implementation.Trait == trait && arguments[0].Equals(context.Self))
+            {
+                RustType assigned = AssociatedAssignment(context.Implementation.Id, member, node);
+                RustType instantiated = GenericTypes.Substitute(assigned, context.Bindings, budget, depth + 1);
+                return NormalizeAssociatedType(instantiated, node, depth + 1, context);
+            }
+            if (traits is null || HasParameter(arguments[0], depth + 1)) return rebound;
 
-            var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
-            if (!GenericTypes.Match(implementation.Template.Target, arguments[0], bindings, budget, depth + 1))
-                Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected implementation does not match the projected self type.");
-            RustType concrete = GenericTypes.Substitute(assignment, bindings, budget, depth + 1);
-            return NormalizeAssociatedType(concrete, node, depth + 1);
+            GenericTraitSession.Selection selected = traits.SelectImplementation(new(trait, arguments[0]), depth + 1);
+            RustType assignment = AssociatedAssignment(selected.ImplementationId, member, node);
+            RustType concrete = GenericTypes.Substitute(assignment, selected.Bindings, budget, depth + 1);
+            return NormalizeAssociatedType(concrete, node, depth + 1, context);
+        }
+
+        private RustType AssociatedAssignment(string id, string member, SafeCoreHirNode node)
+        {
+            if (!associatedTypes.TryGetValue(id, out Dictionary<string, RustType>? implementation))
+                Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected implementation declares no associated types.");
+            if (!implementation.TryGetValue(member, out RustType? assignment))
+                Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "The selected implementation does not assign the requested associated type.");
+            return assignment;
         }
 
         private bool ContainsProjection(RustType type, int depth)

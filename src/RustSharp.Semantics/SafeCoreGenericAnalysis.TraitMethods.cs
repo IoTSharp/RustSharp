@@ -8,9 +8,10 @@ public static partial class SafeCoreGenericAnalysis
     private sealed partial class Checker
     {
         private const string TraitSelfParameter = "$trait_self";
-        private readonly Dictionary<string, Dictionary<string, Declaration>> traitMethodImplementations = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TraitMethodImplementation> traitMethodImplementations = new(StringComparer.Ordinal);
 
         private sealed record TraitMethod(ImmutableArray<RustType> Parameters, RustType ReturnType);
+        private sealed record TraitMethodImplementation(GenericTraitImplementation Template, Dictionary<string, Declaration> Methods);
 
         private void DefineTraitMethods(Declaration trait)
         {
@@ -67,31 +68,33 @@ public static partial class SafeCoreGenericAnalysis
             }
         }
 
-        private void BindTraitMethods(SafeCoreHirNode implementation, string id, Declaration trait, RustType target, bool genericHead)
+        private void BindTraitMethods(SafeCoreHirNode implementation, Declaration trait, GenericTraitImplementation template)
         {
             var methods = new Dictionary<string, Declaration>(StringComparer.Ordinal);
-            var self = new Dictionary<string, RustType>(StringComparer.Ordinal) { [TraitSelfParameter] = target };
             foreach (SafeCoreHirNode method in Parts(implementation).Where(static part => part.Kind == N.Function))
             {
                 Step(method);
-                if (genericHead) Fail(method, SafeCoreGenericDiagnosticCodes.Unsupported, "Callable trait implementations require a concrete self type.");
                 if (!trait.TraitMethods.TryGetValue(method.DeclaredSymbol!.Name, out TraitMethod? slot))
                     Fail(method, SafeCoreGenericDiagnosticCodes.Trait, "The implementation defines a method that is not declared by its trait.");
                 Declaration definition = definitions[Key(method.DeclaredSymbol!)];
+                if (definition.Parameters.Length != template.Parameters.Length)
+                    Fail(method, SafeCoreGenericDiagnosticCodes.Trait, "The implementation method must bind exactly the type parameters of its implementation.");
+                var bindings = BindArguments(template.Parameters, [.. definition.Parameters.Select(RustType.Parameter)]);
+                RustType target = Substitute(template.Target, bindings);
                 if (definition.ParameterTypes.Length != slot.Parameters.Length ||
-                    !definition.ReturnType.Equals(Substitute(slot.ReturnType, self)))
+                    !definition.ReturnType.Equals(InstantiateTraitSlot(slot.ReturnType, template.Trait, target, method, template, bindings)))
                     Fail(method, SafeCoreGenericDiagnosticCodes.Trait, "The implementation method signature does not match its trait declaration.");
                 for (int index = 0; index < slot.Parameters.Length; index++)
                 {
                     Step(method);
-                    if (!definition.ParameterTypes[index].Equals(Substitute(slot.Parameters[index], self)))
+                    if (!definition.ParameterTypes[index].Equals(InstantiateTraitSlot(slot.Parameters[index], template.Trait, target, method, template, bindings)))
                         Fail(method, SafeCoreGenericDiagnosticCodes.Trait, "The implementation method parameter does not match its trait declaration.");
                 }
                 methods.Add(method.DeclaredSymbol!.Name, definition);
             }
             if (methods.Count != trait.TraitMethods.Count)
                 Fail(implementation, SafeCoreGenericDiagnosticCodes.Trait, "The implementation must define every method declared by its trait.");
-            if (methods.Count != 0) traitMethodImplementations.Add(id, methods);
+            if (methods.Count != 0) traitMethodImplementations.Add(template.Id, new(template, methods));
         }
 
         private sealed partial class BodyChecker
@@ -117,14 +120,13 @@ public static partial class SafeCoreGenericAnalysis
 
                 if (node.ChildIds.Count - 1 != slot.Parameters.Length)
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The argument count does not match the trait method signature.");
-                var self = new Dictionary<string, RustType>(StringComparer.Ordinal) { [TraitSelfParameter] = target };
-                RustType result = owner.Substitute(slot.ReturnType, self);
+                RustType result = owner.InstantiateTraitSlot(slot.ReturnType, trait, target, callee);
                 if (expected is not null && !expected.Equals(Never) && !result.Equals(expected))
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, $"The trait method returns '{result}', but '{expected}' was expected.");
                 for (int index = 0; index < slot.Parameters.Length; index++)
                 {
                     SafeCoreHirNode argument = owner.Child(node, index + 1);
-                    RustType parameter = owner.Substitute(slot.Parameters[index], self);
+                    RustType parameter = owner.InstantiateTraitSlot(slot.Parameters[index], trait, target, callee);
                     try { Expression(argument, parameter, depth + 1); }
                     catch (SourceFailure failure) when (failure.Diagnostic.Code == SafeCoreGenericDiagnosticCodes.BodyMismatch)
                     {
@@ -140,9 +142,11 @@ public static partial class SafeCoreGenericAnalysis
         private GenericFunctionInstance ResolveTraitMethod(GenericTraitMethodCall call)
         {
             Step(hir.GetNode(call.NodeId));
-            string implementation = traits.Resolve(new(call.Trait, call.Target), 0);
-            Declaration method = traitMethodImplementations[implementation][call.Method];
-            return new(Key(method.Node.DeclaredSymbol!), []);
+            GenericTraitSession.Selection selection = traits.SelectImplementation(new(call.Trait, call.Target), 0);
+            TraitMethodImplementation implementation = traitMethodImplementations[selection.ImplementationId];
+            Declaration method = implementation.Methods[call.Method];
+            return new(Key(method.Node.DeclaredSymbol!),
+                [.. implementation.Template.Parameters.Select(parameter => selection.Bindings[parameter])]);
         }
     }
 }

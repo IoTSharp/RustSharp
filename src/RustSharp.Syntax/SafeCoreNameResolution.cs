@@ -169,6 +169,7 @@ public static class SafeCoreNameResolution
     private sealed class Resolver
     {
         private readonly SafeCoreNameResolutionOptions _options;
+        private bool _resolvingTraitSlot;
         private readonly string _sourcePath;
         private readonly List<Diagnostic> _diagnostics = [];
         private readonly Dictionary<TextSpan, SymbolBuilder> _patternBindings = [];
@@ -987,7 +988,8 @@ public static class SafeCoreNameResolution
                 destructor.Parameters[0].Receiver is { IsByReference: true, IsMutable: true } &&
                 destructor.ReturnType is null or SafeCoreUnitTypeSyntax;
             bool hasMethods = _options.EnableInherentAssociatedFunctions && implementation.Items.Count != 0 &&
-                implementation.GenericParameters.Count == 0 && implementation.WhereClause is null;
+                implementation.WhereClause is null && implementation.GenericParameters.All(static parameter => parameter is
+                    { Kind: SafeCoreGenericParameterKind.Type, Bounds.Count: 0, Constraints.Count: 0, DefaultType: null, Attributes.Count: 0 });
             bool hasAssociatedTypes = _options.EnableInherentAssociatedFunctions &&
                 implementation.Items.Any(static item => item is SafeCoreAssociatedTypeSyntax);
             if (!isDrop && (implementation.Trait is not SafeCorePathTypeSyntax || implementation.Items.Count != 0 && !hasMethods && !hasAssociatedTypes))
@@ -1015,7 +1017,8 @@ public static class SafeCoreNameResolution
                     return;
                 }
                 SafeCoreFunctionSyntax method = isDrop ? NormalizeDropMethod(implementation, associated) :
-                    new SafeCoreFunctionSyntax(associated.Name, [], associated.Parameters,
+                    new SafeCoreFunctionSyntax(associated.Name,
+                        [.. implementation.GenericParameters.Select(parameter => parameter with { Span = associated.Span })], associated.Parameters,
                         associated.ReturnType, associated.Body, false, associated.Attributes, associated.Span);
                 methods.Add(method);
                 CollectFunction(method, scope, 1, lexicalParent: hasMethods ? parent : null);
@@ -2030,19 +2033,17 @@ public static class SafeCoreNameResolution
                 if (!Step(bound.Span)) return;
                 ResolveTraitPath(((SafeCoreTraitBoundSyntax)bound).Type, scope, depth + 1);
             }
-            foreach (SafeCoreAssociatedFunctionSyntax method in trait.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
+            _resolvingTraitSlot = true;
+            try
             {
-                if (!Step(method.Span)) return;
-                foreach (SafeCoreParameterSyntax parameter in method.Parameters) ResolveSlotType(parameter.Type);
-                if (method.ReturnType is not null) ResolveSlotType(method.ReturnType);
+                foreach (SafeCoreAssociatedFunctionSyntax method in trait.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
+                {
+                    if (!Step(method.Span)) return;
+                    foreach (SafeCoreParameterSyntax parameter in method.Parameters) ResolveType(parameter.Type, scope, depth + 1);
+                    if (method.ReturnType is not null) ResolveType(method.ReturnType, scope, depth + 1);
+                }
             }
-
-            void ResolveSlotType(SafeCoreTypeSyntax type)
-            {
-                if (type is SafeCorePathTypeSyntax { IsAbsolute: false, Segments: [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false }] })
-                    return;
-                ResolveType(type, scope, depth + 1);
-            }
+            finally { _resolvingTraitSlot = false; }
         }
 
         private void ResolveFunctionBody(SafeCoreFunctionSyntax function, ScopeBuilder scope, int depth)
@@ -2581,6 +2582,12 @@ public static class SafeCoreNameResolution
             {
                 switch (type)
                 {
+                    case SafeCorePathTypeSyntax { IsAbsolute: false, Segments:
+                        [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false }] or
+                        [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false },
+                            { HasGenericArguments: false, HasFunctionArguments: false }] }
+                        when _resolvingTraitSlot:
+                        break;
                     case SafeCorePathTypeSyntax path:
                     {
                         if (path.IsAbsolute) RejectNewSyntax(path.Span);
