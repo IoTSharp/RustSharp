@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -143,6 +144,7 @@ public static class SafeCoreNameResolution
             EnableTypeSystemExtensions = options.EnableTypeSystemExtensions,
             EnableGenericExtensions = options.EnableGenericExtensions,
             EnableDropImplementations = options.EnableDropImplementations,
+            EnableInherentAssociatedFunctions = options.EnableInherentAssociatedFunctions,
             EnableLoopLabels = options.EnableLoopLabels,
             Crates = options.Crates,
             Timeout = options.Timeout > TimeSpan.Zero && options.Timeout <= TimeSpan.FromMinutes(1)
@@ -187,6 +189,8 @@ public static class SafeCoreNameResolution
             new(ReferenceComparer<SafeCoreItemSyntax>.Instance);
         private readonly Dictionary<SafeCoreImplSyntax, IReadOnlyList<SafeCoreFunctionSyntax>> _implementationFunctions =
             new(ReferenceComparer<SafeCoreImplSyntax>.Instance);
+        private readonly ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>.Builder _inherentFunctions =
+            ImmutableDictionary.CreateBuilder<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>();
         private readonly Dictionary<SafeCoreBlockSyntax, ScopeBuilder> _blockScopes =
             new(ReferenceComparer<SafeCoreBlockSyntax>.Instance);
         private readonly HashSet<SymbolBuilder> _activeImports =
@@ -337,6 +341,7 @@ public static class SafeCoreNameResolution
             {
                 PatternBindings = new System.Collections.ObjectModel.ReadOnlyDictionary<TextSpan, SafeCoreSymbol>(
                     publicPatternBindings),
+                InherentFunctions = _inherentFunctions.ToImmutable(),
                 Crates = _options.Crates,
             };
         }
@@ -547,6 +552,15 @@ public static class SafeCoreNameResolution
                         return;
                     }
                 }
+                if (_options.EnableInherentAssociatedFunctions)
+                {
+                    foreach (SafeCoreItemSyntax item in items)
+                    {
+                        if (!Step(item.Span)) return;
+                        if (item is SafeCoreImplSyntax { Trait: null } implementation)
+                            CollectInherentFunctions(implementation, scope, depth + 1);
+                    }
+                }
             }
             finally
             {
@@ -619,6 +633,9 @@ public static class SafeCoreNameResolution
                     break;
                 case SafeCoreTraitSyntax trait when _options.EnableGenericExtensions:
                     CollectTrait(trait, scope);
+                    break;
+                case SafeCoreImplSyntax { Trait: null } when _options.EnableInherentAssociatedFunctions:
+                    // Collect after all declarations in this module are known.
                     break;
                 case SafeCoreImplSyntax implementation when _options.EnableGenericExtensions:
                     CollectImplementation(implementation, scope);
@@ -784,7 +801,8 @@ public static class SafeCoreNameResolution
             }
         }
 
-        private void CollectFunction(SafeCoreFunctionSyntax function, ScopeBuilder parent, int depth)
+        private void CollectFunction(SafeCoreFunctionSyntax function, ScopeBuilder parent, int depth,
+            ScopeBuilder? lexicalParent = null)
         {
             SymbolBuilder? symbol = AddSymbol(
                 parent,
@@ -801,7 +819,7 @@ public static class SafeCoreNameResolution
                 return;
             }
 
-            ScopeBuilder? functionScope = CreateScope(parent, symbol.QualifiedName, parent.ModulePath);
+            ScopeBuilder? functionScope = CreateScope(lexicalParent ?? parent, symbol.QualifiedName, parent.ModulePath);
             if (functionScope is null)
             {
                 return;
@@ -824,6 +842,65 @@ public static class SafeCoreNameResolution
             }
 
             CollectBlock(function.Body, functionScope, depth + 1, useExistingScope: true);
+        }
+
+        private void CollectInherentFunctions(SafeCoreImplSyntax implementation, ScopeBuilder module, int depth)
+        {
+            if (implementation.WhereClause is not null ||
+                implementation.SelfType is not SafeCorePathTypeSyntax { IsAbsolute: false, Segments.Count: 1 } self)
+            {
+                RejectNewSyntax(implementation.Span);
+                return;
+            }
+            SafeCorePathSegmentSyntax target = self.Segments[0];
+            if (target.HasFunctionArguments ||
+                target.GenericArguments.Count != target.Arguments.Count ||
+                target.GenericArguments.Count != implementation.GenericParameters.Count ||
+                !module.ByName.TryGetValue(CanonicalizeIdentifier(target.Name), out List<SymbolBuilder>? symbols) ||
+                symbols.Find(static symbol => symbol.Kind == SafeCoreSymbolKind.Enum)?.MemberScope is not { } members ||
+                members.Symbols.Count(static symbol => symbol.Kind == SafeCoreSymbolKind.GenericParameter) != target.GenericArguments.Count)
+            {
+                RejectNewSyntax(implementation.Span);
+                return;
+            }
+            for (int index = 0; index < implementation.GenericParameters.Count; index++)
+            {
+                SafeCoreGenericParameterSyntax parameter = implementation.GenericParameters[index];
+                if (!Step(parameter.Span)) return;
+                if (parameter is not { Kind: SafeCoreGenericParameterKind.Type, Bounds.Count: 0,
+                        Constraints.Count: 0, DefaultType: null, Attributes.Count: 0 } ||
+                    target.GenericArguments[index] is not SafeCorePathTypeSyntax { IsAbsolute: false, Segments.Count: 1 } argument ||
+                    argument.Segments[0].HasGenericArguments ||
+                    argument.Segments[0].HasFunctionArguments ||
+                    CanonicalizeIdentifier(argument.Segments[0].Name) != CanonicalizeIdentifier(parameter.Name))
+                {
+                    RejectNewSyntax(parameter.Span);
+                    return;
+                }
+            }
+            RejectUnsupportedAttributes(implementation.InnerAttributes, implementation.Span);
+            var functions = new List<SafeCoreFunctionSyntax>();
+            foreach (SafeCoreAssociatedItemSyntax item in implementation.Items)
+            {
+                if (!Step(item.Span)) return;
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null, GenericParameters.Count: 0,
+                        WhereClause: null, IsConst: false } function ||
+                    function.Parameters.Any(static parameter => parameter.Receiver is not null))
+                {
+                    RejectNewSyntax(item.Span);
+                    return;
+                }
+                RejectUnsupportedAttributes(function.Attributes, function.Span);
+                var source = new SafeCoreFunctionSyntax(function.Name, implementation.GenericParameters,
+                    function.Parameters, function.ReturnType, function.Body,
+                    function.Visibility.Kind == SafeCoreVisibilityKind.Public, function.Attributes, function.Span)
+                {
+                    Visibility = function.Visibility,
+                };
+                CollectFunction(source, members, depth, lexicalParent: module);
+                functions.Add(source);
+            }
+            _inherentFunctions.Add(implementation.Span, functions.AsReadOnly());
         }
 
         private void CollectTrait(SafeCoreTraitSyntax trait, ScopeBuilder parent)
@@ -1807,6 +1884,16 @@ public static class SafeCoreNameResolution
                             break;
                         case SafeCoreTraitSyntax when _options.EnableGenericExtensions:
                             break;
+                        case SafeCoreImplSyntax { Trait: null } inherent when _options.EnableInherentAssociatedFunctions:
+                            if (_inherentFunctions.TryGetValue(inherent.Span, out IReadOnlyList<SafeCoreFunctionSyntax>? associated))
+                            {
+                                foreach (SafeCoreFunctionSyntax function in associated)
+                                {
+                                    if (!Step(function.Span)) return;
+                                    ResolveFunction(function, GetItemScope(function, scope), depth + 1);
+                                }
+                            }
+                            break;
                         case SafeCoreImplSyntax implementation when _options.EnableGenericExtensions:
                             ScopeBuilder implementationScope = GetItemScope(implementation, scope);
                             ResolveGenericBounds(implementation.GenericParameters, implementationScope);
@@ -2517,7 +2604,9 @@ public static class SafeCoreNameResolution
                 {
                     case SafeCoreNameExpressionSyntax name:
                         if (name.Path.StartsWith("::", StringComparison.Ordinal)) RejectNewSyntax(name.Span);
-                        if (_options.EnableGenericExtensions) ResolveExpressionTypeArguments(name, scope, depth + 1);
+                        if (_options.EnableGenericExtensions)
+                            ResolveExpressionTypeArguments(name, scope, depth + 1,
+                                allowEnumOwnerArguments: _options.EnableInherentAssociatedFunctions);
                         else if (name.Segments.Any(static segment => segment.HasGenericArguments || segment.GenericArguments.Count != 0))
                             RejectNewSyntax(name.Span);
                         ResolveAndRecord(name.Path, scope, SafeCoreSymbolNamespace.Value, name.Span);
@@ -2667,7 +2756,8 @@ public static class SafeCoreNameResolution
             }
         }
 
-        private void ResolveExpressionTypeArguments(SafeCoreNameExpressionSyntax name, ScopeBuilder scope, int depth)
+        private void ResolveExpressionTypeArguments(SafeCoreNameExpressionSyntax name, ScopeBuilder scope, int depth,
+            bool allowEnumOwnerArguments = false)
         {
             if (name.Segments.Count > _options.MaximumPathSegments)
             {
@@ -2687,7 +2777,21 @@ public static class SafeCoreNameResolution
                     return;
                 }
                 if (index + 1 != name.Segments.Count && (segment.HasGenericArguments || segment.GenericArguments.Count != 0))
-                    RejectNewSyntax(segment.Span);
+                {
+                    bool isEnumOwner = false;
+                    if (allowEnumOwnerArguments && index + 2 == name.Segments.Count)
+                    {
+                        int separator = name.Path.LastIndexOf("::", StringComparison.Ordinal);
+                        if (separator > 0)
+                        {
+                            PathResult prefix = ResolvePathInternal(name.Path[..separator], scope,
+                                SafeCoreSymbolNamespace.Type, segment.Span, emitDiagnostic: false);
+                            isEnumOwner = prefix.Symbol is { } owner &&
+                                GetResolvedImportTarget(owner).Kind == SafeCoreSymbolKind.Enum;
+                        }
+                    }
+                    if (!isEnumOwner) RejectNewSyntax(segment.Span);
+                }
                 foreach (SafeCoreGenericArgumentSyntax argument in segment.GenericArguments)
                 {
                     if (!Step(argument.Span)) return;
@@ -2947,9 +3051,9 @@ public static class SafeCoreNameResolution
                     expectedNamespace: position + 1 == segments.Count ? expectedNamespace : SafeCoreSymbolNamespace.Type,
                     context,
                     out bool privateOnly,
-                    requiredKind: memberOwner.Kind == SafeCoreSymbolKind.Enum
-                        ? SafeCoreSymbolKind.EnumVariant
-                        : null);
+                    requiredKind: memberOwner.Kind == SafeCoreSymbolKind.Enum ? SafeCoreSymbolKind.EnumVariant : null,
+                    alternateKind: memberOwner.Kind == SafeCoreSymbolKind.Enum && _options.EnableInherentAssociatedFunctions
+                        ? SafeCoreSymbolKind.Function : null);
 
                 if (next.Count == 0)
                 {
@@ -3088,7 +3192,8 @@ public static class SafeCoreNameResolution
             SafeCoreSymbolNamespace? expectedNamespace,
             ScopeBuilder requester,
             out bool privateOnly,
-            SafeCoreSymbolKind? requiredKind = null)
+            SafeCoreSymbolKind? requiredKind = null,
+            SafeCoreSymbolKind? alternateKind = null)
         {
             privateOnly = false;
             string canonicalName = CanonicalizeIdentifier(name);
@@ -3142,7 +3247,7 @@ public static class SafeCoreNameResolution
                     continue;
                 }
 
-                if (requiredKind is not null && symbol.Kind != requiredKind.Value)
+                if (requiredKind is not null && symbol.Kind != requiredKind.Value && symbol.Kind != alternateKind)
                 {
                     continue;
                 }

@@ -37,6 +37,15 @@ public static class CargoWorkspace
         return LoadV1Core(Path.GetFullPath(manifestPath), options, new CargoLoadBudget(options, cancellationToken), cancellationToken);
     }
 
+    /// <summary>Loads the bounded Cargo source graph and explicitly declared integration tests.</summary>
+    public static CargoWorkspaceResult LoadTests(string manifestPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(manifestPath);
+        cancellationToken.ThrowIfCancellationRequested();
+        return new CargoWorkspaceLoader(Path.GetFullPath(manifestPath), new CargoWorkspaceOptions(),
+            null, cancellationToken, allowTestTargets: true).Run();
+    }
+
     internal static CargoWorkspaceResult LoadV1Core(string fullManifestPath, CargoWorkspaceOptions options,
         CargoLoadBudget budget, CancellationToken cancellationToken) =>
         new CargoWorkspaceLoader(fullManifestPath, options, budget, cancellationToken).Run();

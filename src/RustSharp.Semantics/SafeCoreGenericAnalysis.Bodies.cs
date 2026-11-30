@@ -200,16 +200,8 @@ public static partial class SafeCoreGenericAnalysis
                 Declaration function = owner.definitions[Key(callee.ReferencedSymbol!)];
                 if (node.ChildIds.Count - 1 != function.ParameterTypes.Length)
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The argument count does not match the function signature.");
-                var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
-                var explicitTypes = new List<RustType>();
-                foreach (SafeCoreHirNode segment in owner.Parts(callee))
-                    foreach (SafeCoreHirNode argument in owner.Parts(segment)) explicitTypes.Add(ReadType(argument));
-                if (explicitTypes.Count != 0)
-                {
-                    if (explicitTypes.Count != function.Parameters.Length)
-                        Fail(callee, SafeCoreGenericDiagnosticCodes.InvalidCall, "Incorrect number of explicit type arguments.");
-                    for (int index = 0; index < explicitTypes.Count; index++) bindings.Add(function.Parameters[index], explicitTypes[index]);
-                }
+                Dictionary<string, RustType> bindings = BindExplicitArguments(callee, function.Parameters,
+                    function.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentAssociatedFunction));
                 // Rigid caller parameters and callee variables have distinct qualified identities.
                 if (expected is not null && !expected.Equals(Never))
                     Infer(function.ReturnType, expected, bindings, node, 0);
@@ -265,7 +257,7 @@ public static partial class SafeCoreGenericAnalysis
                 if (values.Count != variantDefinition.Fields.Length)
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The enum variant payload count does not match its declaration.");
 
-                var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
+                Dictionary<string, RustType> bindings = BindExplicitArguments(symbolNode, enumDefinition.Parameters);
                 RustType template = RustType.Named(Key(enumDefinition.Node.DeclaredSymbol!),
                     [.. enumDefinition.Parameters.Select(RustType.Parameter)]);
                 if (expected is not null && !expected.Equals(Never)) Infer(template, expected, bindings, node, 0);
@@ -304,26 +296,26 @@ public static partial class SafeCoreGenericAnalysis
                     SafeCoreHirNode arm = owner.Child(node, index);
                     if (arm.Kind != N.MatchArm || arm.ChildIds.Count < 2) Unsupported(arm);
                     SafeCoreHirNode pattern = owner.Child(arm, 0);
+                    bool guarded = arm.ChildIds.Count == 3;
                     var saved = locals.ToArray();
                     try
                     {
                         if (pattern.Kind == N.WildcardPattern)
                         {
-                            wildcard = true;
+                            if (!guarded) wildcard = true;
                         }
                         else if (pattern.Kind == N.PathPattern)
                         {
                             string variantName = BindEnumPattern(pattern, scrutinee, depth + 1);
-                            covered.Add(variantName);
+                            if (!guarded) covered.Add(variantName);
                         }
                         else Unsupported(pattern);
 
-                        int bodyIndex = 1;
-                        if (arm.ChildIds.Count == 3)
+                        if (guarded)
                         {
                             Require(Expression(owner.Child(arm, 1), RustType.Bool, depth + 1), RustType.Bool, owner.Child(arm, 1));
-                            bodyIndex = 2;
                         }
+                        int bodyIndex = guarded ? 2 : 1;
                         RustType armType = Expression(owner.Child(arm, bodyIndex), result, depth + 1);
                         if (result is null) result = armType;
                         else Require(armType, result, owner.Child(arm, bodyIndex));
@@ -392,6 +384,25 @@ public static partial class SafeCoreGenericAnalysis
                 owner.Step(node, depth);
                 if (!GenericTypes.Match(template, actual, bindings, owner.budget, depth))
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, $"Call argument type '{actual}' does not match '{template}'.");
+            }
+
+            private Dictionary<string, RustType> BindExplicitArguments(SafeCoreHirNode path, ImmutableArray<string> parameters,
+                bool inherent = false)
+            {
+                var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
+                var explicitTypes = new List<RustType>();
+                foreach (SafeCoreHirNode segment in owner.Parts(path))
+                {
+                    if (inherent && segment.Span.End == path.Span.End)
+                        Fail(segment, SafeCoreGenericDiagnosticCodes.InvalidCall,
+                            "Supply explicit type arguments on the owning enum, since this associated function has no type parameters.");
+                    foreach (SafeCoreHirNode argument in owner.Parts(segment)) explicitTypes.Add(ReadType(argument));
+                }
+                if (explicitTypes.Count == 0) return bindings;
+                if (explicitTypes.Count != parameters.Length)
+                    Fail(path, SafeCoreGenericDiagnosticCodes.InvalidCall, "Incorrect number of explicit type arguments.");
+                for (int index = 0; index < explicitTypes.Count; index++) bindings.Add(parameters[index], explicitTypes[index]);
+                return bindings;
             }
 
             private bool ContainsCalleeParameter(RustType type, ImmutableArray<string> parameters, int depth)

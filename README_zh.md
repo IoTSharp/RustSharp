@@ -62,10 +62,18 @@ rsc check <source.rs|Cargo.toml> [--profile <name>]
 rsc build <source.rs|Cargo.toml> [--output <program.dll>] [--profile <name>]
 rsc compile <source.rs|Cargo.toml> [--output <program.dll>] [--profile <name>]
 rsc run <source.rs|Cargo.toml> [--output <program.dll>] [--timeout <seconds>] [--profile <name>]
+rsc test <Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>]
 rsc publish <source.rs|Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>] [--profile <name>]
 ```
 
 `compile` 保留为 `build` 的兼容别名。
+
+运行 `rsc test library/core/Cargo.toml`，使用 `safe-core-generics-core-v1` 编译并执行
+core 包的集成消费者。命令使用显式声明的 `[[test]]` 目标，要求提供 `name`、`path` 和
+`harness = false`。每个目标使用 `fn main()` 作为入口，并对照同目录、同文件名主干的
+`.stdout` 文件检查输出。
+在对应的 x64 主机上使用 `--runtime win-x64` 或 `--runtime linux-x64`，可以发布并执行
+Native AOT 测试程序，使用相同的预期输出检查结果。
 
 使用 `rsc check samples/type-system.rs --profile safe-core-types-v1` 检查类型系统示例。
 该配置档接受 `check`；可执行命令会在创建输出前报告 `RSC0009`。

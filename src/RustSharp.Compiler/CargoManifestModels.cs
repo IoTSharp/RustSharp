@@ -19,7 +19,7 @@ public sealed record CargoWorkspaceOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(10);
 }
 
-public enum CargoTargetKind { Library, Binary }
+public enum CargoTargetKind { Library, Binary, Test }
 
 public sealed record CargoTarget(CargoTargetKind Kind, string Name, string SourcePath,
     IReadOnlyList<string> RequiredFeatures, TextSpan DeclarationSpan)

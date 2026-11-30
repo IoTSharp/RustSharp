@@ -28,6 +28,7 @@ internal static class CommandLineParser
             "check" => CommandKind.Check,
             "compile" or "build" => CommandKind.Compile,
             "run" => CommandKind.Run,
+            "test" => CommandKind.Test,
             "publish" => CommandKind.Publish,
             _ => (CommandKind?)null,
         };
@@ -42,6 +43,7 @@ internal static class CommandLineParser
         string? runtimeIdentifier = null;
         var timeoutSeconds = 600;
         var profile = RustSharp.Compiler.CompilationProfile.VerticalSlice;
+        bool profileSelected = false;
         var dropCleanupProfile = RustSharp.CodeGen.IL.SafeCoreDropCleanupProfile.LegacyV1;
         bool dropProfileSelected = false;
         var metadataReferences = new List<string>();
@@ -65,6 +67,7 @@ internal static class CommandLineParser
                     if (!TryTakeValue(arguments, ref index, out var profileName) ||
                         profileName is not ("vertical-slice-v1" or "safe-core-primitives-v1" or "safe-core-types-v1" or "safe-core-generics-v1" or "safe-core-generics-core-v1" or "safe-core-mir-p1-v1" or "safe-core-mir-p1-v2"))
                         return Failure("Option '--profile' requires vertical-slice-v1, safe-core-primitives-v1, safe-core-types-v1, safe-core-generics-v1, safe-core-generics-core-v1, safe-core-mir-p1-v1 or safe-core-mir-p1-v2.");
+                    profileSelected = true;
                     profile = profileName switch
                     {
                         "safe-core-primitives-v1" => RustSharp.Compiler.CompilationProfile.SafeCorePrimitives,
@@ -139,15 +142,19 @@ internal static class CommandLineParser
             return Failure($"Command '{arguments[0]}' requires a RustSharp source file or Cargo.toml.");
         }
 
+        if (command == CommandKind.Test && (!string.Equals(Path.GetFileName(sourcePath), "Cargo.toml", StringComparison.OrdinalIgnoreCase) ||
+            profileSelected || dropProfileSelected || requiredFunctions.Count > 0))
+            return Failure("The test command requires Cargo.toml and uses the safe-core-generics-core-v1 profile.");
+
         if (dropCleanupProfile == RustSharp.CodeGen.IL.SafeCoreDropCleanupProfile.NativeV2 &&
             profile is not (RustSharp.Compiler.CompilationProfile.SafeCoreMir or RustSharp.Compiler.CompilationProfile.SafeCoreMirV2))
             return Failure("NativeV2 Drop cleanup requires --profile safe-core-mir-p1-v1 or safe-core-mir-p1-v2.");
         if (metadataReferences.Count > 0 && string.Equals(Path.GetFileName(sourcePath), "Cargo.toml", StringComparison.OrdinalIgnoreCase))
             return Failure("Combining Cargo source packages with --reference is not supported; compile the source graph or an independent assembly consumer.");
 
-        if (command != CommandKind.Publish && runtimeIdentifier is not null)
+        if (command is not (CommandKind.Publish or CommandKind.Test) && runtimeIdentifier is not null)
         {
-            return Failure("Option '--runtime' is valid only for the publish command.");
+            return Failure("Option '--runtime' is valid only for the publish and test commands.");
         }
 
         if (command == CommandKind.Check && outputPath is not null)

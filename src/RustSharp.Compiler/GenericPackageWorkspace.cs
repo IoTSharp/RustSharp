@@ -19,11 +19,25 @@ public static class GenericPackageWorkspace
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(manifestPath);
         cancellationToken.ThrowIfCancellationRequested();
+        return Link(CargoWorkspace.Load(manifestPath, cancellationToken: cancellationToken), null, cancellationToken);
+    }
+
+    internal static GenericPackageWorkspaceResult LoadTest(CargoWorkspaceResult cargo, string testName, CancellationToken cancellationToken)
+    {
+        CargoTarget? test = cargo.RootPackageOrNull?.Targets.SingleOrDefault(target =>
+            target.Kind == CargoTargetKind.Test && target.Name == testName);
+        if (test is null)
+            return new(cargo.RootManifestPath, string.Empty, null, [], [new Diagnostic(CargoWorkspace.MissingInputDiagnostic,
+                $"Cargo integration test '{testName}' was not declared by the root package.", default) { SourcePath = cargo.RootManifestPath }]);
+        return Link(cargo, test, cancellationToken);
+    }
+
+    private static GenericPackageWorkspaceResult Link(CargoWorkspaceResult cargo, CargoTarget? test, CancellationToken cancellationToken)
+    {
         var clock = Stopwatch.StartNew();
-        CargoWorkspaceResult cargo = CargoWorkspace.Load(manifestPath, cancellationToken: cancellationToken);
-        if (!cargo.IsSuccessful) return new(manifestPath, string.Empty, null, [], cargo.Diagnostics);
+        if (!cargo.IsSuccessful) return new(cargo.RootManifestPath, string.Empty, null, [], cargo.Diagnostics);
         if (cargo.RootPackageOrNull is null)
-            return new(manifestPath, string.Empty, null, [], [new Diagnostic("RSCARGO1005",
+            return new(cargo.RootManifestPath, string.Empty, null, [], [new Diagnostic("RSCARGO1005",
                 "A virtual workspace requires an explicit package selection before source compilation.", new TextSpan(0, 0))
                 { SourcePath = cargo.RootManifestPath }]);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -36,6 +50,7 @@ public static class GenericPackageWorkspace
         var segments = new List<SafeCoreSourceMapSegment>();
         var source = new StringBuilder();
         var crates = ImmutableArray.CreateBuilder<SafeCoreCrate>();
+        string rootSourcePath = test?.SourcePath ?? cargo.RootPackage.SourcePath;
         try
         {
             foreach (CargoPackage package in cargo.Packages)
@@ -49,7 +64,7 @@ public static class GenericPackageWorkspace
                 string identity = package.Name + "@" + package.Version + "#" +
                     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(origin)));
                 identities.Add(package.ManifestPath, identity);
-                scopes.Add(package.ManifestPath, comparer.Equals(package.ManifestPath, cargo.RootPackage.ManifestPath)
+                scopes.Add(package.ManifestPath, test is null && comparer.Equals(package.ManifestPath, cargo.RootPackage.ManifestPath)
                     ? "crate" : "crate::__rsc_pkg_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))));
             }
             var active = new HashSet<string>(comparer);
@@ -67,17 +82,36 @@ public static class GenericPackageWorkspace
                         !dependencies.TryAdd(alias, scopes[DependencyPath(package, dependency)]))
                         throw new ArgumentException("Cargo dependency aliases must be distinct bounded Rust identifiers.");
                 }
-                crates.Add(new(scopes[package.ManifestPath], identities[package.ManifestPath], dependencies.ToImmutable()));
+                if (test is not null && package == cargo.RootPackage)
+                {
+                    CargoTarget? library = package.Targets.FirstOrDefault(static target => target.Kind == CargoTargetKind.Library);
+                    if (library is not null)
+                    {
+                        crates.Add(new(scopes[package.ManifestPath], identities[package.ManifestPath], dependencies.ToImmutable()));
+                        string alias = library.Name.Replace('-', '_');
+                        if (!dependencies.TryAdd(alias, scopes[package.ManifestPath]))
+                            throw new ArgumentException($"The package library alias '{alias}' conflicts with a test dependency.");
+                    }
+                    crates.Add(new("crate", identities[package.ManifestPath] + ":test:" + test.Name, dependencies.ToImmutable()));
+                }
+                else
+                    crates.Add(new(scopes[package.ManifestPath], identities[package.ManifestPath], dependencies.ToImmutable()));
             }
             // Root source comes first so entry-point spans and primary source bytes retain their usual meaning.
-            foreach (CargoPackage package in cargo.Packages.OrderBy(package => package == cargo.RootPackage ? "" : scopes[package.ManifestPath], StringComparer.Ordinal))
+            var entries = new List<(string SourcePath, string Scope)> { (rootSourcePath, "crate") };
+            foreach (CargoPackage package in cargo.Packages.OrderBy(package => scopes[package.ManifestPath], StringComparer.Ordinal))
             {
                 Step();
-                bool root = package == cargo.RootPackage;
-                string entry = root ? package.SourcePath : package.LibrarySourcePath ??
-                    throw new ArgumentException("A path dependency must provide a library target.");
+                if (package == cargo.RootPackage && (test is null || package.LibrarySourcePath is null)) continue;
+                entries.Add((package.LibrarySourcePath ?? throw new ArgumentException("A path dependency must provide a library target."),
+                    scopes[package.ManifestPath]));
+            }
+            foreach ((string entry, string scope) in entries)
+            {
+                Step();
+                bool root = scope == "crate";
                 SafeCoreWorkspaceResult workspace = SafeCoreWorkspace.Load(entry, cancellationToken: cancellationToken);
-                if (!workspace.IsSuccessful) return new(cargo.RootPackage.SourcePath, string.Empty, null, [], workspace.Diagnostics);
+                if (!workspace.IsSuccessful) return new(rootSourcePath, string.Empty, null, [], workspace.Diagnostics);
                 SafeCoreSourceMap map = workspace.SourceMap!;
                 if (documents.Count + map.Documents.Count > 1024 ||
                     documents.Sum(static document => (long)document.Bytes.Length) + map.Documents.Sum(static document => (long)document.Bytes.Length) > 32_000_000)
@@ -93,7 +127,7 @@ public static class GenericPackageWorkspace
                     else { documentsByPath.Add(document.Path, document); documents.Add(document); }
                 }
                 SafeCoreSourceDocument origin = documentsByPath[map.Documents[0].Path];
-                if (!root) AppendSynthetic("\npub mod " + scopes[package.ManifestPath][7..] + " {\n", origin);
+                if (!root) AppendSynthetic("\npub mod " + scope[7..] + " {\n", origin);
                 int offset = source.Length;
                 string text = workspace.SourceText;
                 if (!root && text.StartsWith("#!", StringComparison.Ordinal) && !text.StartsWith("#![", StringComparison.Ordinal))
@@ -112,7 +146,7 @@ public static class GenericPackageWorkspace
                 if (!root) AppendSynthetic("\n}\n", origin);
                 Step();
             }
-            return new(cargo.RootPackage.SourcePath, source.ToString(),
+            return new(rootSourcePath, source.ToString(),
                 new SafeCoreSourceMap(documents, segments, source.Length, cancellationToken), crates.ToImmutable(), []);
 
             void Visit(CargoPackage package, int depth)
@@ -138,8 +172,8 @@ public static class GenericPackageWorkspace
         }
         catch (Exception exception) when (exception is ArgumentException or TimeoutException or IOException or UnauthorizedAccessException)
         {
-            return new(cargo.RootPackage.SourcePath, string.Empty, null, [],
-                [new Diagnostic(exception is TimeoutException ? "RSG0002" : "RSG1001", exception.Message, new(0, 0)) { SourcePath = manifestPath }]);
+            return new(rootSourcePath, string.Empty, null, [],
+                [new Diagnostic(exception is TimeoutException ? "RSG0002" : "RSG1001", exception.Message, new(0, 0)) { SourcePath = cargo.RootManifestPath }]);
         }
     }
 

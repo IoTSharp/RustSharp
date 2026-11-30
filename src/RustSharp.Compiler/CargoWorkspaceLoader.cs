@@ -4,7 +4,8 @@ using RustSharp.Syntax;
 
 namespace RustSharp.Compiler;
 
-internal sealed class CargoWorkspaceLoader(string manifestPath, CargoWorkspaceOptions options, CargoLoadBudget? sharedBudget, CancellationToken cancellationToken)
+internal sealed class CargoWorkspaceLoader(string manifestPath, CargoWorkspaceOptions options, CargoLoadBudget? sharedBudget,
+    CancellationToken cancellationToken, bool allowTestTargets = false)
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -77,7 +78,7 @@ internal sealed class CargoWorkspaceLoader(string manifestPath, CargoWorkspaceOp
         string text;
         try { text = StrictUtf8.GetString(bytes); }
         catch (DecoderFallbackException) { Fail(CargoWorkspace.ManifestDiagnostic, "Cargo manifest is not valid UTF-8.", path, default); throw; }
-        return new CargoManifestParser(path, text, _budget).Parse();
+        return new CargoManifestParser(path, text, _budget, allowTestTargets: allowTestTargets).Parse();
     }
 
     private CargoPackage VisitPackage(string path, int depth, string origin, TextSpan span, CargoParsedManifest? parsed = null)
@@ -310,6 +311,17 @@ internal sealed class CargoWorkspaceLoader(string manifestPath, CargoWorkspaceOp
         if (binaryTables.Length == 0 && File.Exists(Path.Combine(root, "src", "main.rs")))
             targets.Add(InferredTarget(manifest.Path, packageName, CargoTargetKind.Binary, "src/main.rs", packageSpan));
         if (targets.Count == 0) Fail(CargoWorkspace.MissingInputDiagnostic, "Cargo package has no existing source target.", manifest.Path, packageSpan);
+        foreach (CargoTomlTable test in manifest.Tables.Where(static table => table.IsArray && table.Path[0] == "test"))
+        {
+            _budget.Step(manifest.Path, test.Span);
+            if (targets.Count >= options.MaximumTargets)
+                Fail(CargoWorkspace.LimitDiagnostic, "Cargo package exceeds its target count limit.", manifest.Path, test.Span);
+            ValidateKeys(manifest.Path, test.Entries, ["name", "path", "harness"]);
+            if (!test.Entries.ContainsKey("name") || !test.Entries.ContainsKey("path") ||
+                !test.Entries.TryGetValue("harness", out CargoTomlEntry? harness) || harness.Value.Value is not false)
+                Fail(CargoWorkspace.UnsupportedManifestDiagnostic, "A RustSharp [[test]] requires name, path and harness = false.", manifest.Path, test.Span);
+            targets.Add(BuildTarget(manifest.Path, packageName, test, CargoTargetKind.Test, string.Empty));
+        }
         if (targets.Count > options.MaximumTargets) Fail(CargoWorkspace.LimitDiagnostic, "Cargo package exceeds its target count limit.", manifest.Path, packageSpan);
         var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (CargoTarget target in targets)
@@ -373,7 +385,8 @@ internal sealed class CargoWorkspaceLoader(string manifestPath, CargoWorkspaceOp
         {
             _budget.Step(manifest.Path, table.Span);
             IReadOnlyList<string> parts = table.Path;
-            bool admitted = parts.Count == 1 && (parts[0] is "package" or "workspace" or "lib" or "dependencies" or "features" || parts[0] == "bin" && table.IsArray)
+            bool admitted = parts.Count == 1 && (parts[0] is "package" or "workspace" or "lib" or "dependencies" or "features" ||
+                    table.IsArray && (parts[0] == "bin" || allowTestTargets && parts[0] == "test"))
                 || parts.Count == 2 && parts[0] == "dependencies"
                 || parts.Count is 3 or 4 && parts[0] == "target" && parts[2] == "dependencies";
             if (!admitted) Fail(CargoWorkspace.UnsupportedManifestDiagnostic, "Unknown or inherited Cargo manifest table.", manifest.Path, table.Span);

@@ -118,6 +118,7 @@ public static partial class SafeCoreGenericAnalysis
                     // functions so their established diagnostics remain stable.
                     EnableTypeSystemExtensions = containsEnum,
                     EnableGenericExtensions = true,
+                    EnableInherentAssociatedFunctions = enableCoreEnums,
                     Crates = options?.Crates ?? [],
                     CancellationToken = cancellationToken,
                     Timeout = budget.RemainingTime,
@@ -257,6 +258,15 @@ public static partial class SafeCoreGenericAnalysis
             }
             foreach (Declaration definition in definitions.Values)
             {
+                if (definition.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentAssociatedFunction))
+                {
+                    SafeCoreHirNode function = definition.Node;
+                    Step(function);
+                    if (!definitions.TryGetValue(function.DeclaredSymbol!.ScopePath, out Declaration? nominal) ||
+                        nominal.Node.Kind != N.Enum || !nominal.Bounds.IsEmpty)
+                        Fail(function, SafeCoreGenericDiagnosticCodes.Unsupported,
+                            "An inherent associated function requires a local enum whose declaration has no trait bounds.");
+                }
                 foreach (GenericTraitObligation bound in definition.Bounds)
                 {
                     Step(definition.Node);
@@ -368,6 +378,10 @@ public static partial class SafeCoreGenericAnalysis
                     budget.Count(declarations.Count + 1);
                     if (!declarations.TryAdd(Key(node.DeclaredSymbol!), node))
                         Fail(node, SafeCoreGenericDiagnosticCodes.InvalidInput, "Duplicate generic declaration identity.");
+                    break;
+                case N.Implementation when node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentImplementation):
+                    if (!enableCoreEnums) Unsupported(node);
+                    foreach (SafeCoreHirNode child in Parts(node)) Collect(child, depth + 1, module);
                     break;
                 case N.Implementation:
                     budget.Count(implNodes.Count + 1);
