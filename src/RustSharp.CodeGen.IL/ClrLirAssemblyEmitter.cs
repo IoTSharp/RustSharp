@@ -879,6 +879,9 @@ public static partial class ClrLirAssemblyEmitter
                     case ClrLirFormatUnsigned format:
                         _ = descriptor.Append(':').Append(format.Type);
                         break;
+                    case ClrLirOwnFormattedText ownedText:
+                        _ = descriptor.Append(':').Append(ownedText.TemporaryLocal).Append(':').Append(ownedText.MaximumUtf8Bytes);
+                        break;
                     case ClrLirIntegerCast cast:
                         _ = descriptor.Append(':').Append(cast.Source).Append(':').Append(cast.Target);
                         break;

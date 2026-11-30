@@ -142,6 +142,8 @@ public sealed record SafeCoreNameResolutionOptions
     public bool EnableGenericExtensions { get; init; }
     /// <summary>Enables source-declared static functions on local, blanket enum implementations.</summary>
     public bool EnableInherentAssociatedFunctions { get; init; }
+    /// <summary>Enables the core profile's owned string type and format macro.</summary>
+    public bool EnableCoreFormatting { get; init; }
     /// <summary>Enables the versioned MIR profile's built-in Drop implementation syntax.</summary>
     public bool EnableDropImplementations { get; init; }
     /// <summary>Enables lexically scoped loop labels without changing legacy type profiles.</summary>
@@ -298,6 +300,9 @@ public sealed class SafeCoreNameResolutionResult
         new System.Collections.ObjectModel.ReadOnlyDictionary<TextSpan, SafeCoreSymbol>(new Dictionary<TextSpan, SafeCoreSymbol>());
     /// <summary>Checked inherent functions with the owning implementation's type parameters.</summary>
     public ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>> InherentFunctions { get; internal init; } =
+        ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>.Empty;
+
+    public ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>> TraitImplementationFunctions { get; internal init; } =
         ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>.Empty;
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
     public bool IsTruncated { get; }

@@ -98,6 +98,8 @@ public enum SafeCoreHirNodeKind
     TraitBound,
     RangeExpression,
     TryExpression,
+    TraitMethod,
+    QualifiedTraitMethod,
 }
 
 /// <summary>Compact properties whose meaning is determined by a HIR node kind.</summary>

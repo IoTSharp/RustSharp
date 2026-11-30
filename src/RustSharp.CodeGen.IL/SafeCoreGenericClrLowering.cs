@@ -49,6 +49,7 @@ public static partial class SafeCoreGenericClrLowering
         private readonly Dictionary<string, SafeCoreGenericNominalDefinition> nominalTypes =
             program.NominalTypes.ToDictionary(static value => value.Id, StringComparer.Ordinal);
         private int steps;
+        private bool IsCoreProfile => program.Profile == SafeCoreGenericAnalysis.CoreProfile;
         private SafeCoreHirResult Hir => program.Hir;
 
         private sealed record Method(SafeCoreGenericSpecialization Specialization, SafeCoreGenericFunctionDefinition Definition,
@@ -150,6 +151,7 @@ public static partial class SafeCoreGenericClrLowering
             if (type.Equals(RustType.U64) || type.Equals(RustType.Usize)) return ClrLirType.U64;
             if (type.Equals(RustType.Bool)) return ClrLirType.Bool;
             if (type.Equals(RustType.Text)) return ClrLirType.Text;
+            if (type.Equals(RustType.OwnedText)) return ClrLirType.Text;
             if (type.Name == "$never") return ClrLirType.Void;
             if (SafeCoreGenericAnalysis.IsSharedReceiverType(type))
                 return ClrLirType.ByReference(Map(type.Arguments[0], node, depth + 1));
@@ -292,6 +294,8 @@ public static partial class SafeCoreGenericClrLowering
             public ClrLirMethod Run()
             {
                 Start(NewBlock());
+                if (method.IsEntry && owner.IsCoreProfile)
+                    Emit(new ClrLirInitializeUtf8Output());
                 int index = 0;
                 foreach (SafeCoreHirNode parameter in Parts(Declaration).Where(static value => value.Kind == N.Parameter))
                 {
@@ -796,6 +800,12 @@ public static partial class SafeCoreGenericClrLowering
                     }
                     else if (Type(value) != ClrLirType.Text)
                         Fail(value, "A checked print value has unsupported CLR formatting.");
+                }
+                if (node.Value == "format")
+                {
+                    Emit(new ClrLirOwnFormattedText(Local(ClrLirType.Text),
+                        SafeCoreGenericAnalysis.CoreFormattingMaximumUtf8Bytes));
+                    return;
                 }
                 Emit(new ClrLirCall(new("Console.WriteLine", ClrLirType.Void, [ClrLirType.Text])));
                 Unit();

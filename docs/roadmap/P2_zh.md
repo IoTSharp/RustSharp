@@ -40,11 +40,11 @@ VS Code、CLI 和应用平台门槛覆盖 Windows 与 Linux x64。
 | ID | 状态 | 交付物 / 所有权 | 依赖 | 完成条件 | 证据 |
 | --- | --- | --- | --- | --- | --- |
 | P2-01.01 | ✅ 已完成 | 冻结 `core-v1` API/签名、trait 与用例清单；`library/core/`、一致性清单。 | P1-GATE | 父任务全部七个功能族都有具名成员、正向/错误/边界用例及固定分母；未知成员已分类。 | `test:core-manifest` 验证了 42 个固定用例、28 个成员、七个家族和六个有界目标。P1-GATE 已完成。[契约证据](../evidence/p2/P2-01.01.json) · [P1 结项](../p1-completion_zh.md) |
-| P2-01.02 | 🚧 进行中 | 原语操作及托管混合 `Option`/`Result`；`RustSharp.Runtime.Core`。 | P2-01.01 | 源码消费者覆盖 `bool`、`i32`、`u32`、x64 `usize`、借用判定、消费型 `unwrap_or`、有类型的 `map` 与 `?`。传播时保留同一 `Result` 错误类型。捕获闭包、通用所有权和完整的逐用例证据仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
-| P2-01.03 | 🚧 进行中 | 格式化及 display/debug 适配器；`RustSharp.Runtime.Core`。 | P2-01.01 | 源码消费者执行标量输出和 Unicode 文本输出。可调用的 `Display` 与 `Debug`、`fmt::format` 的拥有型返回值以及源码字节预算仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
-| P2-01.04 | 🚧 进行中 | 比较与哈希契约；`RustSharp.Runtime.Core`。 | P2-01.02 | 源码适配器比较已支持的标量，使用确定性的 FNV-1a 增量哈希固定宽度标量。可调用的比较和哈希 trait 及完整拒绝矩阵仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
-| P2-01.05 | 🚧 进行中 | 迭代器基础和适配器；`RustSharp.Runtime.Core`。 | P2-01.02 | `empty`、`once` 和惰性 `map` 通过显式状态传递及标记 trait 约束运行。关联类型 `Item`、可调用的 trait 方法、多元素源码适配器和移动检查仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
-| P2-01.06 | 🚧 进行中 | 导出清单及编译库消费者；运行时消费者夹具。 | P2-01.03, P2-01.04, P2-01.05 | 生成的 PE 携带当前公开源码导出清单。生成消费者测试检查可见性和七个功能族的无效输入。完整冻结 API 及其逐用例无效消费者矩阵仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
+| P2-01.02 | 🚧 进行中 | 原语操作及托管混合 `Option`/`Result`；`RustSharp.Runtime.Core`。 | P2-01.01 | 源码消费者覆盖 `bool`、`i32`、`u32`、x64 `usize`、借用判定、消费型 `unwrap_or`、有类型的 `map` 与 `?`。传播时保留同一 `Result` 错误类型。所有权检查覆盖可达闭合实例。捕获闭包和完整的逐用例证据仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
+| P2-01.03 | 🚧 进行中 | 格式化及 display/debug 适配器；`RustSharp.Runtime.Core`。 | P2-01.01 | 具体 `Display` 和 `Debug` 派发可格式化标量。`fmt::format` 返回拥有型 `String`，执行 1 MiB UTF-8 字节预算。泛型 trait 派发和更广的格式语法仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
+| P2-01.04 | 🚧 进行中 | 比较与哈希契约；`RustSharp.Runtime.Core`。 | P2-01.02 | 具体 `PartialEq`、`Eq`、`Ord`、`Hash` 和 `Hasher` 实现覆盖受支持的标量与确定性的 FNV-1a。泛型 trait 方法和完整比较／哈希用例矩阵仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
+| P2-01.05 | 🚧 进行中 | 迭代器基础和适配器；`RustSharp.Runtime.Core`。 | P2-01.02 | 空、单元素和串接源码迭代器支持惰性映射、显式状态传递及标记 trait 约束。闭合泛型所有权检查拒绝重复消费。关联类型 `Item` 和通用迭代器 trait 方法仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
+| P2-01.06 | 🚧 进行中 | 导出清单及编译库消费者；运行时消费者夹具。 | P2-01.03, P2-01.04, P2-01.05 | 生成的 PE 汇总当前公开导出，包括已支持的 trait 方法。生成消费者检查 UTF-8 输出、可见性和七个功能族的无效输入。完整冻结 API 和逐用例矩阵仍待完成。 | [运行时证据](../evidence/p2/P2-01.runtime.json) · `rsc test library/core/Cargo.toml` |
 
 <a id="p2-02"></a>
 ## P2-02 — 托管混合 alloc 库

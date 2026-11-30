@@ -88,11 +88,14 @@ public abstract record SafeCoreExpressionSyntax(SafeCoreExpressionKind Kind, Tex
     public IReadOnlyList<SafeCoreAttributeSyntax> Attributes { get; init; } = Array.Empty<SafeCoreAttributeSyntax>();
 }
 
-/// <summary>The explicitly supported built-in println! macro expression.</summary>
+/// <summary>A built-in println! or format! expression.</summary>
 public sealed record SafeCorePrintExpressionSyntax(
     IReadOnlyList<SafeCoreExpressionSyntax> Arguments,
     TextSpan Span)
-    : SafeCoreExpressionSyntax(SafeCoreExpressionKind.Print, Span);
+    : SafeCoreExpressionSyntax(SafeCoreExpressionKind.Print, Span)
+{
+    public bool ReturnsText { get; init; }
+}
 
 /// <summary>A name or path expression.</summary>
 public sealed record SafeCoreNameExpressionSyntax(

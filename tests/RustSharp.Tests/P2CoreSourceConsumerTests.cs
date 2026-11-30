@@ -32,7 +32,8 @@ internal static class P2CoreSourceConsumerTests
         AssertEx.True(File.Exists(assembly), "The declared test target must emit a core.dll PE.");
         using JsonDocument metadata = ReadGenericMetadata(assembly);
         AssertCoreLinkage(metadata.RootElement, token);
-        BoundedProcessResult run = await RunDotnetAsync([assembly], output, token).ConfigureAwait(false);
+        BoundedProcessResult run = await RunDotnetAsync([assembly], output, token,
+            new System.Text.UTF8Encoding(false, true)).ConfigureAwait(false);
         AssertEx.True(run.Succeeded, run.StandardError);
         AssertEx.Equal(expected, Normalize(run.StandardOutput));
         if (Environment.GetEnvironmentVariable("RUSTSHARP_CORE_ILVERIFY_DLL") is { } verifier)
@@ -73,12 +74,18 @@ internal static class P2CoreSourceConsumerTests
         [
             "cmp:Module", "cmp::Ordering:Enum", "cmp::Ordering::Less:EnumVariant", "cmp::Ordering::Equal:EnumVariant",
             "cmp::Ordering::Greater:EnumVariant", "cmp::eq_i32:Function", "cmp::cmp_i32:Function", "cmp::cmp_bool:Function",
-            "cmp::cmp_u32:Function", "cmp::cmp_usize:Function",
+            "cmp::cmp_u32:Function", "cmp::cmp_usize:Function", "cmp::PartialEq:Trait", "cmp::Eq:Trait", "cmp::Ord:Trait",
+            "cmp::PartialEq::eq:Function", "cmp::Ord::cmp:Function",
             "fmt:Module", "fmt::write:Function", "fmt::write_debug:Function", "fmt::write_u32:Function", "fmt::write_usize:Function",
+            "fmt::format:Function",
+            "fmt::Display:Trait", "fmt::Display::fmt:Function", "fmt::Debug:Trait", "fmt::Debug::fmt:Function",
             "hash:Module", "hash::DefaultHasher:Struct", "hash::new:Function", "hash::finish:Function",
+            "hash::Hash:Trait", "hash::Hasher:Trait",
+            "hash::Hash::hash:Function", "hash::Hasher::finish:Function",
             "hash::write_bool:Function", "hash::write_i32:Function", "hash::write_u32:Function", "hash::write_usize:Function",
             "iter:Module", "iter::Iterator:Trait", "iter::IntoIterator:Trait", "iter::Once:Struct", "iter::Map:Struct",
             "iter::empty:Function", "iter::once:Function", "iter::next:Function", "iter::into_iter:Function", "iter::map:Function", "iter::next_map:Function",
+            "iter::Chain:Struct", "iter::MapChain:Struct", "iter::chain:Function", "iter::next_chain:Function", "iter::map_chain:Function", "iter::next_map_chain:Function",
             "option:Module", "option::Option:Enum", "option::Option::None:EnumVariant", "option::Option::Some:EnumVariant",
             "option::Option::none:Function", "option::Option::some:Function", "option::Option::is_some:Function",
             "option::Option::map:Function", "option::Option::unwrap_or:Function",
@@ -101,7 +108,7 @@ internal static class P2CoreSourceConsumerTests
         AssertEx.True(instances.GetArrayLength() <= 256, "The specialized function inventory exceeded its bound.");
         var instanceIds = instances.EnumerateArray().Select(item => item.GetProperty("instance").GetProperty("function").GetString())
             .ToHashSet(StringComparer.Ordinal);
-        string[] reached = ["option::some", "result::ok", "cmp::cmp_i32", "fmt::write", "iter::next"];
+        string[] reached = ["option::some", "result::ok", "cmp::cmp_i32", "fmt::write", "iter::next", "iter::next_map_chain", "hash::write_u32"];
         foreach (string symbol in reached)
         {
             token.ThrowIfCancellationRequested();
@@ -267,6 +274,14 @@ internal static class P2CoreSourceConsumerTests
             use core::iter;
             fn main() { iter::into_iter(7); }
             """, SafeCoreGenericDiagnosticCodes.Trait);
+        Reject("""
+            use core::iter;
+            fn main() {
+                let iterator = iter::once(7);
+                iter::next(iterator);
+                iter::next(iterator);
+            }
+            """, SafeCoreOwnershipDiagnosticCodes.UseAfterMove);
         return Task.CompletedTask;
 
         void Reject(string source, string expectedCode)
@@ -318,12 +333,13 @@ internal static class P2CoreSourceConsumerTests
     });
 
     private static async Task<BoundedProcessResult> RunDotnetAsync(
-        IReadOnlyList<string> arguments, string workingDirectory, CancellationToken token)
+        IReadOnlyList<string> arguments, string workingDirectory, CancellationToken token, System.Text.Encoding? stdoutEncoding = null)
     {
         string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
         BoundedProcessResult result = await new BoundedProcessRunner().RunAsync(
             new(dotnet, arguments, workingDirectory, TimeSpan.FromSeconds(15), started => Console.WriteLine(
-                $"Core consumer process: pid={started.ProcessId} parent={started.ParentProcessId} start={started.StartedAt:O} command={started.CommandLine}")), token).ConfigureAwait(false);
+                $"Core consumer process: pid={started.ProcessId} parent={started.ParentProcessId} start={started.StartedAt:O} command={started.CommandLine}"))
+            { StandardOutputEncoding = stdoutEncoding }, token).ConfigureAwait(false);
         AssertEx.Equal(BoundedProcessTermination.Exited, result.Termination, result.StandardError);
         AssertEx.False(result.OutputTruncated || result.OutputReadTimedOut || result.OutputDrainTimedOut || result.ProcessTreeCleanupIncomplete,
             "The complete output and process cleanup are required for the core consumer check.");

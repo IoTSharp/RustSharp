@@ -411,6 +411,10 @@ public sealed record ClrLirReadField : ClrLirInstruction
 public sealed record ClrLirFormatInt32 : ClrLirInstruction;
 /// <summary>Formats an unsigned integer using the invariant .NET format provider.</summary>
 public sealed record ClrLirFormatUnsigned(ClrLirType Type) : ClrLirInstruction;
+/// <summary>Configures the generated program's stdout writer for BOM-free UTF-8 and LF line endings.</summary>
+public sealed record ClrLirInitializeUtf8Output : ClrLirInstruction;
+/// <summary>Checks the UTF-8 byte count and produces a fresh owned string.</summary>
+public sealed record ClrLirOwnFormattedText(int TemporaryLocal, int MaximumUtf8Bytes) : ClrLirInstruction;
 /// <summary>Converts between scalar integers with Rust's truncation and sign-extension rules.</summary>
 public sealed record ClrLirIntegerCast(ClrLirType Source, ClrLirType Target) : ClrLirInstruction;
 
@@ -770,8 +774,14 @@ public sealed class ClrLirMethod
                     break;
                 }
 
-                maximumStackDepth = Math.Max(maximumStackDepth, instruction is ClrLirThrowIndexOutOfRange
-                    ? inputDepth + 1 : stack.Length + (instruction is ClrLirFormatInt32 or ClrLirFormatUnsigned ? 1 : 0));
+                int instructionPeak = instruction switch
+                {
+                    ClrLirInitializeUtf8Output => inputDepth + 4,
+                    ClrLirThrowIndexOutOfRange => inputDepth + 1,
+                    ClrLirFormatInt32 or ClrLirFormatUnsigned or ClrLirOwnFormattedText => stack.Length + 1,
+                    _ => stack.Length,
+                };
+                maximumStackDepth = Math.Max(maximumStackDepth, instructionPeak);
                 if (maximumStackDepth > ushort.MaxValue)
                 {
                     diagnostics.Add(new("LIR017", "Evaluation stack exceeds the ECMA-335 maxstack limit.", block.Label, index));
@@ -957,6 +967,19 @@ public sealed class ClrLirMethod
                     return false;
                 }
                 if (!TryPop(format.Type, ref stack, blockLabel, instructionIndex, diagnostics)) return false;
+                stack = stack.Add(ClrLirType.Text);
+                return true;
+            case ClrLirInitializeUtf8Output:
+                return true;
+            case ClrLirOwnFormattedText ownedText:
+                if (!TryGetLocal(ownedText.TemporaryLocal, blockLabel, instructionIndex, diagnostics, out ClrLirLocal temporary))
+                    return false;
+                if (temporary.Type != ClrLirType.Text || ownedText.MaximumUtf8Bytes is < 1 or > 16_777_216)
+                {
+                    diagnostics.Add(new("LIR016", "Owned formatting requires a text temporary and a bounded UTF-8 byte count.", blockLabel, instructionIndex));
+                    return false;
+                }
+                if (!TryPop(ClrLirType.Text, ref stack, blockLabel, instructionIndex, diagnostics)) return false;
                 stack = stack.Add(ClrLirType.Text);
                 return true;
             case ClrLirIntegerCast cast:

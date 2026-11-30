@@ -25,7 +25,7 @@ public sealed record ClrLirMethodBody
 }
 
 /// <summary>Lower a validated CLR LIR method to deterministic ECMA-335 method-body bytes.</summary>
-public static class ClrLirEmitter
+public static partial class ClrLirEmitter
 {
     public static ClrLirMethodBody EmitMethodBody(
         ClrLirMethod method,
@@ -96,6 +96,7 @@ public static class ClrLirEmitter
         (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantFormat = null;
         (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantU32Format = null;
         (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantU64Format = null;
+        OwnedFormatReferences? ownedFormat = null;
         foreach (ClrLirBlock block in method.Blocks)
         {
             labels.Add(block.Label, encoder.DefineLabel());
@@ -226,6 +227,32 @@ public static class ClrLirEmitter
                             : invariantU64Format ??= AddInvariantFormatReferences(metadata, ClrLirTypeKind.U64);
                         encoder.Call(format.Culture);
                         encoder.Call(format.Convert);
+                        break;
+                    case ClrLirInitializeUtf8Output:
+                        EmitUtf8OutputInitialization(metadata, encoder);
+                        break;
+                    case ClrLirOwnFormattedText ownedText:
+                        ownedFormat ??= AddOwnedFormatReferences(metadata);
+                        OwnedFormatReferences references = ownedFormat.Value;
+                        LabelHandle accepted = encoder.DefineLabel();
+                        encoder.StoreLocal(ownedText.TemporaryLocal);
+                        encoder.Call(references.GetUtf8);
+                        encoder.LoadLocal(ownedText.TemporaryLocal);
+                        encoder.OpCode(ILOpCode.Callvirt);
+                        encoder.Token(references.GetByteCount);
+                        encoder.LoadConstantI4(ownedText.MaximumUtf8Bytes);
+                        encoder.Branch(ILOpCode.Ble, accepted);
+                        encoder.LoadString(metadata.GetOrAddUserString(
+                            "RSCORE0001: Formatted output exceeds the core-v1 UTF-8 byte budget."));
+                        encoder.OpCode(ILOpCode.Newobj);
+                        encoder.Token(references.BudgetExceptionConstructor);
+                        encoder.OpCode(ILOpCode.Throw);
+                        encoder.MarkLabel(accepted);
+                        encoder.LoadLocal(ownedText.TemporaryLocal);
+                        encoder.OpCode(ILOpCode.Callvirt);
+                        encoder.Token(references.ToCharArray);
+                        encoder.OpCode(ILOpCode.Newobj);
+                        encoder.Token(references.StringConstructor);
                         break;
                     case ClrLirIntegerCast cast:
                         if (cast.Source != cast.Target)
@@ -630,5 +657,47 @@ public static class ClrLirEmitter
         return (
             metadata.AddMemberReference(culture, metadata.GetOrAddString("get_InvariantCulture"), metadata.GetOrAddBlob(cultureSignature)),
             metadata.AddMemberReference(convert, metadata.GetOrAddString("ToString"), metadata.GetOrAddBlob(convertSignature)));
+    }
+
+    private readonly record struct OwnedFormatReferences(
+        MemberReferenceHandle GetUtf8, MemberReferenceHandle GetByteCount, MemberReferenceHandle ToCharArray,
+        MemberReferenceHandle StringConstructor, MemberReferenceHandle BudgetExceptionConstructor);
+
+    private static OwnedFormatReferences AddOwnedFormatReferences(MetadataBuilder metadata)
+    {
+        MemberReferenceHandle getUtf8 = AddEncodingUtf8Getter(metadata, out TypeReferenceHandle encoding);
+        TypeReferenceHandle text = PrimitiveTypeHandle(metadata, "String");
+        TypeReferenceHandle exception = PrimitiveTypeHandle(metadata, "InvalidOperationException");
+        return new(
+            getUtf8,
+            Reference(encoding, "GetByteCount", 1, static result => result.Type().Int32(),
+                static parameters => parameters.AddParameter().Type().String()),
+            Reference(text, "ToCharArray", 0, static result => result.Type().SZArray().Char(), static _ => { }),
+            Reference(text, ".ctor", 1, static result => result.Void(),
+                static parameters => parameters.AddParameter().Type().SZArray().Char()),
+            Reference(exception, ".ctor", 1, static result => result.Void(),
+                static parameters => parameters.AddParameter().Type().String()));
+
+        MemberReferenceHandle Reference(
+            TypeReferenceHandle declaringType, string name, int count,
+            Action<ReturnTypeEncoder> result, Action<ParametersEncoder> parameters)
+        {
+            var signature = new BlobBuilder();
+            new BlobEncoder(signature).MethodSignature(isInstanceMethod: true).Parameters(count, result, parameters);
+            return metadata.AddMemberReference(declaringType, metadata.GetOrAddString(name), metadata.GetOrAddBlob(signature));
+        }
+    }
+
+    private static MemberReferenceHandle AddEncodingUtf8Getter(MetadataBuilder metadata, out TypeReferenceHandle encodingType)
+    {
+        AssemblyReferenceHandle runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
+            new Version(10, 0, 0, 0), default,
+            metadata.GetOrAddBlob((ImmutableArray<byte>)[0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]), default, default);
+        TypeReferenceHandle encoding = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System.Text"), metadata.GetOrAddString("Encoding"));
+        encodingType = encoding;
+        var signature = new BlobBuilder();
+        new BlobEncoder(signature).MethodSignature().Parameters(0,
+            result => result.Type().Type(encoding, false), static _ => { });
+        return metadata.AddMemberReference(encoding, metadata.GetOrAddString("get_UTF8"), metadata.GetOrAddBlob(signature));
     }
 }

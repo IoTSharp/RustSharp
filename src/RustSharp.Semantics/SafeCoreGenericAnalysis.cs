@@ -86,6 +86,7 @@ public static partial class SafeCoreGenericAnalysis
 {
     public const string Profile = "safe-core-generics-v1";
     public const string CoreProfile = "safe-core-generics-core-v1";
+    public const int CoreFormattingMaximumUtf8Bytes = 1_048_576;
 
     public static SafeCoreGenericAnalysisResult Check(SafeCoreSyntaxResult syntax,
         SafeCoreGenericAnalysisOptions? options = null, CancellationToken cancellationToken = default)
@@ -117,6 +118,7 @@ public static partial class SafeCoreGenericAnalysis
                     EnableTypeSystemExtensions = containsEnum || enableCoreEnums,
                     EnableGenericExtensions = true,
                     EnableInherentAssociatedFunctions = enableCoreEnums,
+                    EnableCoreFormatting = enableCoreEnums,
                     Crates = options?.Crates ?? [],
                     CancellationToken = cancellationToken,
                     Timeout = budget.RemainingTime,
@@ -233,6 +235,8 @@ public static partial class SafeCoreGenericAnalysis
             public List<RustType> Fields { get; } = [];
             public List<SafeCoreGenericFieldDefinition> FieldDefinitions { get; } = [];
             public List<SafeCoreGenericEnumVariantDefinition> VariantDefinitions { get; } = [];
+            public Dictionary<string, TraitMethod> TraitMethods { get; } = new(StringComparer.Ordinal);
+            public List<string> SuperTraits { get; } = [];
         }
 
         public SafeCoreGenericAnalysisProgram Run()
@@ -246,6 +250,7 @@ public static partial class SafeCoreGenericAnalysis
             }
             // Every declaration is known before resolving any signature or implementation.
             foreach (Declaration definition in definitions.Values) Define(definition);
+            if (enableCoreEnums) ValidateSuperTraits();
             foreach (SafeCoreHirNode implementation in implNodes) DefineImplementation(implementation);
             Step(implNodes.Count > 0 ? implNodes[0] : hir.Root!);
             traits = new GenericTraitSolver([.. implementations]).CreateSession(budget);
@@ -341,6 +346,8 @@ public static partial class SafeCoreGenericAnalysis
                 specializations.Add(new(planned.Instance, definition.Declaration, bindings, planned,
                     types.ToImmutable(), calls.ToImmutable()));
             }
+            if (enableCoreEnums && specializations.Count != 0)
+                CheckOwnership(specializations, byId);
             return new(hir, functions.ToImmutable(), plan, specializations.ToImmutable())
             {
                 Profile = enableCoreEnums ? CoreProfile : Profile,
@@ -385,6 +392,8 @@ public static partial class SafeCoreGenericAnalysis
                     budget.Count(implNodes.Count + 1);
                     implNodes.Add(node);
                     itemModules.Add(node.Id, module);
+                    foreach (SafeCoreHirNode method in Parts(node).Where(static child => child.Kind == N.Function))
+                        Collect(method, depth + 1, module);
                     break;
                 default: Unsupported(node); break;
             }
@@ -407,6 +416,11 @@ public static partial class SafeCoreGenericAnalysis
         {
             Step(definition.Node);
             definition.Bounds = Bounds(definition.Node, definition);
+            if (definition.Node.Kind == N.Trait)
+            {
+                DefineTraitMethods(definition);
+                return;
+            }
             if (definition.Node.Kind == N.Enum)
             {
                 DefineEnum(definition);
@@ -506,7 +520,12 @@ public static partial class SafeCoreGenericAnalysis
                 !definitions.TryGetValue(target.Name, out Declaration? self) || self.Node.Kind != N.Struct || CrateOf(target.Name) != crate))
                 Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "A trait implementation requires a trait or nominal self type owned by its crate.");
             string id = "impl@" + node.Span.Start.ToString(CultureInfo.InvariantCulture);
-            implementations.Add(new(id, trait, target, definition.Parameters, definition.Bounds));
+            Declaration traitDefinition = definitions[trait];
+            if (definition.Parameters.Length != 0 && traitDefinition.SuperTraits.Count != 0)
+                Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Implementing a trait with supertraits requires a concrete self type.");
+            var obligations = definition.Bounds.AddRange(traitDefinition.SuperTraits.Select(parent => new GenericTraitObligation(parent, target)));
+            implementations.Add(new(id, trait, target, definition.Parameters, obligations));
+            BindTraitMethods(node, id, traitDefinition, target, definition.Parameters.Length != 0);
         }
 
         private ImmutableArray<GenericTraitObligation> Bounds(SafeCoreHirNode node, Declaration owner)
@@ -594,6 +613,7 @@ public static partial class SafeCoreGenericAnalysis
                             "u32" when enableCoreEnums => RustType.U32,
                             "u64" when enableCoreEnums => RustType.U64,
                             "usize" when enableCoreEnums => RustType.Usize,
+                            "String" when enableCoreEnums => RustType.OwnedText,
                             _ => UnsupportedType(node),
                         };
                     }

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using RustSharp.Syntax;
 using N = RustSharp.Semantics.SafeCoreHirNodeKind;
 
@@ -215,6 +216,8 @@ public static partial class SafeCoreGenericAnalysis
             {
                 SafeCoreHirNode callee = owner.Child(node, 0);
                 owner.Step(callee, depth);
+                if (callee.Kind == N.QualifiedTraitMethod)
+                    return TraitCall(node, callee, expected, depth);
                 if (owner.enableCoreEnums && callee.Kind == N.MemberExpression)
                     return ReceiverCall(node, callee, expected, depth);
                 if (callee.Kind == N.NameExpression && callee.ReferencedSymbol is not null &&
@@ -575,17 +578,32 @@ public static partial class SafeCoreGenericAnalysis
 
             private RustType Print(SafeCoreHirNode node, int depth)
             {
-                if (node.ChildIds.Count is < 1 or > 2) Unsupported(node);
+                bool returnsText = node.Value == "format";
+                if (returnsText && !owner.enableCoreEnums) Unsupported(node);
+                if (node.ChildIds.Count is < 1 or > 2)
+                {
+                    if (owner.enableCoreEnums)
+                        Fail(node, "RSCORE1004", "Core-v1 format expressions allow one literal and at most one value.");
+                    Unsupported(node);
+                }
                 SafeCoreHirNode format = owner.Child(node, 0);
-                if (format.Kind != N.LiteralExpression || format.Value is null || !SyntaxTree.TryDecodeStringLiteral(format.Value, out _)) Unsupported(format);
-                SyntaxTree.TryDecodeStringLiteral(format.Value!, out string text);
+                string text = string.Empty;
+                if (format.Kind != N.LiteralExpression || format.Value is null ||
+                    !SyntaxTree.TryDecodeStringLiteral(format.Value, out text))
+                {
+                    if (owner.enableCoreEnums)
+                        Fail(format, "RSCORE1004", "Core-v1 format strings must be regular string literals.");
+                    Unsupported(format);
+                }
                 if (node.ChildIds.Count == 1)
                 {
                     if (text.Contains('{', StringComparison.Ordinal) || text.Contains('}', StringComparison.Ordinal))
                     {
-                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "A literal-only println! cannot contain format fields.");
+                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "A literal-only format expression cannot contain format fields.");
                         Unsupported(format);
                     }
+
+                    if (returnsText) CheckFormatLiteralBudget(format, text);
                 }
                 else
                 {
@@ -594,13 +612,18 @@ public static partial class SafeCoreGenericAnalysis
                     else if (text == "{:?}") trait = ResolveFormattingTrait("Debug", format);
                     else
                     {
-                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "Core-v1 println! supports exactly one {} or {:?} field.");
+                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "Core-v1 format expressions support exactly one {} or {:?} field.");
                         Unsupported(format);
                         return RustType.Unit;
                     }
                     SafeCoreHirNode argument = owner.Child(node, 1);
                     RustType value = Expression(argument, null, depth + 1);
-                    if (!owner.enableCoreEnums || !value.Equals(RustType.Text) || text != "{}")
+                    bool displayText = owner.enableCoreEnums && text == "{}" &&
+                        value.Kind is RustTypeKind.Text or RustTypeKind.OwnedText;
+                    if (displayText && returnsText && argument.Kind == N.LiteralExpression &&
+                        SyntaxTree.TryDecodeStringLiteral(argument.Value!, out string literal))
+                        CheckFormatLiteralBudget(argument, literal);
+                    if (!displayText)
                     {
                         if (owner.enableCoreEnums && !Scalar(value) && value.Kind != RustTypeKind.Parameter)
                             Fail(argument, "RSCORE1003", "Core-v1 formatting requires a supported scalar or a display string.");
@@ -608,7 +631,13 @@ public static partial class SafeCoreGenericAnalysis
                     }
                     if (diverges.Contains(node.ChildIds[1])) return Never;
                 }
-                return RustType.Unit;
+                return returnsText ? RustType.OwnedText : RustType.Unit;
+            }
+
+            private static void CheckFormatLiteralBudget(SafeCoreHirNode node, string text)
+            {
+                if (Encoding.UTF8.GetByteCount(text) > CoreFormattingMaximumUtf8Bytes)
+                    Fail(node, "RSCORE0001", "Formatted output exceeds the core-v1 UTF-8 byte budget.");
             }
 
             private string ResolveFormattingTrait(string shortName, SafeCoreHirNode format)

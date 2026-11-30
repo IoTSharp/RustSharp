@@ -161,7 +161,7 @@ public static class SafeCoreGenericMetadata
 
                     // Enum variants expose payloads in patterns, not as paths.
                     // Import entries identify their canonical target.
-                    if (symbol.Kind is (SafeCoreSymbolKind.Module or SafeCoreSymbolKind.Enum or SafeCoreSymbolKind.Struct) &&
+                    if (symbol.Kind is (SafeCoreSymbolKind.Module or SafeCoreSymbolKind.Enum or SafeCoreSymbolKind.Struct or SafeCoreSymbolKind.Trait) &&
                         scopes.TryGetValue(symbol.QualifiedName, out SafeCoreScope? members))
                         WriteScope(root, members);
                 }

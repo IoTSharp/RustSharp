@@ -1,5 +1,5 @@
 use core::cmp;
-use core::cmp::Ordering;
+use core::cmp::{Ord, Ordering, PartialEq};
 use core::fmt;
 use core::hash;
 use core::iter;
@@ -34,7 +34,7 @@ fn is_positive(item: i32) -> bool {
     item > 0
 }
 
-fn main() {
+fn basic_values() {
     let some: Option<i32> = option::some(7);
     let none: Option<i32> = option::none::<i32>();
     println!("{}", option::is_some(some));
@@ -73,7 +73,9 @@ fn main() {
     println!("{}", order);
     fmt::write(17);
     fmt::write_debug(false);
+}
 
+fn basic_iteration() {
     let first = iter::next(iter::once(25));
     let item = match first.0 {
         Option::Some(value) => value,
@@ -84,7 +86,9 @@ fn main() {
     println!("{}", option::is_some(exhausted.0));
     let empty = iter::next(iter::empty::<i32>());
     println!("{}", option::is_some(empty.0));
+}
 
+fn enum_combinators() {
     println!("{}", Option::Some(40).unwrap_or(0));
     println!("{}", Result::<i32, bool>::Err(false).unwrap_or(41));
     println!("{}", increment_some(Option::Some(41)).unwrap_or(0));
@@ -105,7 +109,9 @@ fn main() {
     let predicate_result = Result::<i32, bool>::Ok(47);
     println!("{}", predicate_result.is_ok() && Result::is_ok(&predicate_result));
     println!("{}", predicate_result.unwrap_or(0));
+}
 
+fn mapped_iteration() {
     let mapped = iter::map(iter::once(7), double_with_trace);
     println!("adapter constructed");
     let mapped_first = iter::next_map(iter::into_iter(mapped));
@@ -115,6 +121,20 @@ fn main() {
     let mapped_empty = iter::next_map(iter::map(iter::empty::<i32>(), double_with_trace));
     println!("{}", option::is_some(mapped_empty.0));
 
+    let chain = iter::chain(iter::once(2), iter::once(3));
+    let mapped_chain = iter::map_chain(chain, double_with_trace);
+    println!("chain constructed");
+    let chain_first = iter::next_map_chain(iter::into_iter(mapped_chain));
+    println!("{}", chain_first.0.unwrap_or(0));
+    let chain_second = iter::next_map_chain(chain_first.1);
+    println!("{}", chain_second.0.unwrap_or(0));
+    let chain_end = iter::next_map_chain(chain_second.1);
+    println!("{}", option::is_some(chain_end.0));
+    let chain_gap = iter::next_chain(iter::chain(iter::empty::<i32>(), iter::once(5)));
+    println!("{}", chain_gap.0.unwrap_or(0));
+}
+
+fn scalar_traits() {
     let max: u32 = 4294967295u32;
     let wide: usize = 9223372036854775808usize;
     println!("{}", max);
@@ -129,5 +149,29 @@ fn main() {
     };
     println!("{}", above && also_above);
     println!("{}", hash::finish(hash::write_i32(hash::new(), -42)));
+    println!("{}", hash::finish(hash::new()));
+    println!("{}", hash::finish(hash::write_u32(hash::new(), max)));
+    let prefix = hash::write_bool(hash::new(), true);
+    println!("{}", hash::finish(hash::write_i32(prefix, -42)));
+    println!("{}", <u32 as PartialEq>::eq(max, max));
+    let trait_order = match <usize as Ord>::cmp(wide, 1usize) {
+        Ordering::Greater => true,
+        _ => false,
+    };
+    println!("{}", trait_order);
+    let trait_hash = <i32 as hash::Hash>::hash(-42, hash::new());
+    println!("{}", <hash::DefaultHasher as hash::Hasher>::finish(trait_hash));
+    let formatted = fmt::format(-17);
+    println!("{}", formatted);
+    let formatted_utf8 = format!("{}", "核运行");
+    println!("{}", formatted_utf8);
     println!("{}", "核运行");
+}
+
+fn main() {
+    basic_values();
+    basic_iteration();
+    enum_combinators();
+    mapped_iteration();
+    scalar_traits();
 }

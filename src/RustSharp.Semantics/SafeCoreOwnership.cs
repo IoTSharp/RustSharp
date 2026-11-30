@@ -451,6 +451,9 @@ public sealed class SafeCoreOwnershipFunction
     public SafeCorePanicStrategy PanicStrategy { get; }
     public SafeCoreMirSource Source { get; }
 
+    /// <summary>Allows effect-only clients to coalesce equivalent states on an acyclic CFG.</summary>
+    internal bool MergeEquivalentBranches { get; init; }
+
     private static ReadOnlyCollection<T> Freeze<T>(IReadOnlyList<T> values, int maximum, string parameterName)
     {
         ArgumentNullException.ThrowIfNull(values);
@@ -551,8 +554,10 @@ public static class SafeCoreOwnershipAnalysis
         void Step()
         {
             options.CancellationToken.ThrowIfCancellationRequested();
-            if (++operations > options.MaximumOperations || clock.Elapsed >= options.Timeout)
-                throw new OwnershipLimitException();
+            if (++operations > options.MaximumOperations)
+                throw new OwnershipLimitException($"Ownership analysis exceeded its {options.MaximumOperations} operation limit.");
+            if (clock.Elapsed >= options.Timeout)
+                throw new OwnershipLimitException("Ownership analysis exceeded its elapsed-time limit.");
         }
 
         void AddDiagnostic(string code, string message, string functionName, int blockId, int instructionIndex, SafeCoreMirSource source)
@@ -588,14 +593,14 @@ public static class SafeCoreOwnershipAnalysis
                 AnalyzeFunction(function, paths, AddDiagnostic, Step, ref nextPathId, options);
             }
         }
-        catch (OwnershipLimitException)
+        catch (OwnershipLimitException failure)
         {
             truncated = true;
             if (diagnostics.Count < options.MaximumDiagnostics)
             {
                 SafeCoreMirSource source = program.Functions[0].Source;
                 diagnostics.Add(new(SafeCoreOwnershipDiagnosticCodes.LimitReached,
-                    "Ownership analysis exceeded its work, path, block-visit or time limit.",
+                    failure.Message,
                     program.Functions[0].Name, -1, -1, source));
             }
         }
@@ -902,6 +907,7 @@ public static class SafeCoreOwnershipAnalysis
         foreach (SafeCoreOwnershipLocal local in function.Locals) locals.Add(local.Id, local);
         var scopes = function.Scopes.ToDictionary(scope => scope.Id);
         var blocks = function.Blocks.ToDictionary(block => block.Id);
+        HashSet<int>[]? futureUses = function.MergeEquivalentBranches ? BuildEffectLiveness(function, step) : null;
         NllLiveness? nll = options.InferNonLexicalLifetimes || options.InferNll
             ? BuildNllLiveness(function, locals, step)
             : null;
@@ -918,7 +924,8 @@ public static class SafeCoreOwnershipAnalysis
         while (work.Count > 0)
         {
             step();
-            if (paths.Count >= options.MaximumPaths) throw new OwnershipLimitException();
+            if (paths.Count >= options.MaximumPaths)
+                throw new OwnershipLimitException($"Ownership analysis exceeded its {options.MaximumPaths} path limit.");
             WorkItem item = work.Pop();
             if (!blocks.TryGetValue(item.BlockId, out SafeCoreOwnershipBlock? block))
             {
@@ -944,7 +951,8 @@ public static class SafeCoreOwnershipAnalysis
                 blockStates = new HashSet<string>(StringComparer.Ordinal);
                 seenStates.Add(block.Id, blockStates);
             }
-            bool repeatedState = !blockStates.Add(state.SemanticKey());
+            bool repeatedState = !blockStates.Add(state.SemanticKey(futureUses?[block.Id]));
+            if (repeatedState && futureUses is not null) continue;
             if (repeatedState && state.VisitCount(block.Id) > 1)
             {
                 // A repeated state after visiting this block already is a
@@ -1033,6 +1041,80 @@ public static class SafeCoreOwnershipAnalysis
         // missing terminal path; preserve any original semantic diagnostic.
         if (convergedCycle && paths.Count == initialPathCount && !reportedSemanticDiagnostic)
             throw new OwnershipLimitException();
+    }
+
+    private static HashSet<int>[]? BuildEffectLiveness(SafeCoreOwnershipFunction function, Action step)
+    {
+        // The closed generic adapter has one scope, no destructors, and uses
+        // only explicit reads/consumes, initialization, and temporary loans.
+        // Other clients need the ordinary path analysis and cleanup traces.
+        if (function.Scopes.Count != 1 || function.Locals.Any(static local => local.HasDrop || local.StoragePlace is not null))
+            return null;
+
+        int count = function.Blocks.Count;
+        var uses = new HashSet<int>[count];
+        var predecessorEdges = new List<int>[count];
+        var outgoing = new int[count];
+        for (int index = 0; index < count; index++)
+        {
+            step();
+            uses[index] = [];
+            predecessorEdges[index] = [];
+        }
+
+        var ready = new Queue<int>();
+        foreach (SafeCoreOwnershipBlock block in function.Blocks)
+        {
+            step();
+            foreach (SafeCoreOwnershipInstruction instruction in block.Instructions)
+            {
+                step();
+                if (instruction.Kind is not (SafeCoreOwnershipInstructionKind.Use or SafeCoreOwnershipInstructionKind.Consume or
+                    SafeCoreOwnershipInstructionKind.Assign or SafeCoreOwnershipInstructionKind.Borrow or SafeCoreOwnershipInstructionKind.EndBorrow) ||
+                    instruction.AlternativePlaces is not null || instruction.IsStaticBorrow ||
+                    instruction.CopiedBooleanLocalId >= 0 || instruction.CopiedEnumLocalId >= 0 ||
+                    instruction.DiscriminantOwnerLocalId >= 0 || instruction.ComparedIntegerLocalId >= 0 ||
+                    instruction.EnumVariantReferenceSlots is not null)
+                    return null;
+
+                AddLocalUse(instruction.LocalId);
+                AddLocalUse(instruction.RelatedLocalId);
+            }
+            AddLocalUse(block.Terminator.LocalId);
+            AddEdge(block.Terminator.TargetBlockId);
+            AddEdge(block.Terminator.FalseTargetBlockId);
+            if (outgoing[block.Id] == 0) ready.Enqueue(block.Id);
+
+            void AddLocalUse(int id)
+            {
+                if (id >= 0) uses[block.Id].Add(id);
+            }
+
+            void AddEdge(int target)
+            {
+                if (target < 0) return;
+                predecessorEdges[target].Add(block.Id);
+                outgoing[block.Id]++;
+            }
+        }
+
+        int visited = 0;
+        while (ready.TryDequeue(out int successor))
+        {
+            step();
+            visited++;
+            foreach (int predecessor in predecessorEdges[successor])
+            {
+                step();
+                foreach (int local in uses[successor])
+                {
+                    step();
+                    uses[predecessor].Add(local);
+                }
+                if (--outgoing[predecessor] == 0) ready.Enqueue(predecessor);
+            }
+        }
+        return visited == count ? uses : null;
     }
 
     private static NllLiveness BuildNllLiveness(
@@ -1395,13 +1477,14 @@ public static class SafeCoreOwnershipAnalysis
         /// Runtime traces and drop order are intentionally omitted because
         /// they describe the path already taken rather than future legality.
         /// </summary>
-        public string SemanticKey()
+        public string SemanticKey(HashSet<int>? futureUses)
         {
             var builder = new System.Text.StringBuilder();
             builder.Append("v[");
             foreach ((int id, ValueState value) in values.OrderBy(static pair => pair.Key))
             {
                 _step();
+                if (futureUses is not null && !futureUses.Contains(id)) continue;
                 builder.Append(id.ToString(CultureInfo.InvariantCulture)).Append(':')
                     .Append(value.Initialized ? '1' : '0')
                     .Append(value.Available ? '1' : '0')
@@ -1417,6 +1500,8 @@ public static class SafeCoreOwnershipAnalysis
             foreach ((string key, ValueState value) in projectedValues.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
             {
                 _step();
+                if (futureUses is not null &&
+                    !futureUses.Contains(int.Parse(key.AsSpan(0, key.IndexOf('|')), CultureInfo.InvariantCulture))) continue;
                 builder.Append(key).Append(':')
                     .Append(value.Initialized ? '1' : '0')
                     .Append(value.Available ? '1' : '0')
@@ -1431,6 +1516,7 @@ public static class SafeCoreOwnershipAnalysis
             foreach ((int id, BorrowState borrow) in borrows.OrderBy(static pair => pair.Key))
             {
                 _step();
+                if (futureUses is not null && !borrow.Active && !futureUses.Contains(id)) continue;
                 builder.Append(id.ToString(CultureInfo.InvariantCulture)).Append(':')
                     .Append(borrow.OwnerId.ToString(CultureInfo.InvariantCulture)).Append(':')
                     .Append(PlaceKey(borrow.OwnerPlace)).Append(':')
@@ -3170,5 +3256,5 @@ public static class SafeCoreOwnershipAnalysis
         }
     }
 
-    private sealed class OwnershipLimitException : Exception;
+    private sealed class OwnershipLimitException(string message = "Ownership analysis exceeded a bounded traversal limit.") : Exception(message);
 }

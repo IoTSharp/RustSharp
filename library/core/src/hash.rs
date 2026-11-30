@@ -3,6 +3,36 @@ pub struct DefaultHasher {
     state: u64,
 }
 
+/// Consumes and returns the deterministic core-v1 state for each value.
+pub trait Hash {
+    fn hash(value: Self, hasher: DefaultHasher) -> DefaultHasher;
+}
+
+/// Consumes a state and returns its completed hash.
+pub trait Hasher {
+    fn finish(hasher: Self) -> u64;
+}
+
+impl Hash for bool {
+    fn hash(value: bool, hasher: DefaultHasher) -> DefaultHasher { write_bool(hasher, value) }
+}
+
+impl Hash for i32 {
+    fn hash(value: i32, hasher: DefaultHasher) -> DefaultHasher { write_i32(hasher, value) }
+}
+
+impl Hash for u32 {
+    fn hash(value: u32, hasher: DefaultHasher) -> DefaultHasher { write_u32(hasher, value) }
+}
+
+impl Hash for usize {
+    fn hash(value: usize, hasher: DefaultHasher) -> DefaultHasher { write_usize(hasher, value) }
+}
+
+impl Hasher for DefaultHasher {
+    fn finish(hasher: DefaultHasher) -> u64 { finish(hasher) }
+}
+
 pub fn new() -> DefaultHasher {
     DefaultHasher { state: 14695981039346656037u64 }
 }
