@@ -32,12 +32,11 @@ VS Code、CLI 和应用平台门槛覆盖 Windows 与 Linux x64。
 父任务硬依赖：`P1-GATE`。
 
 通过 `rsc test library/core/Cargo.toml` 运行生成的消费者。它覆盖源码链接的
-`Option` 和 `Result`、标量格式化、比较和哈希，以及惰性迭代器状态。生成消费者回归
-检查公开导出、源码诊断和预期标准输出。[候选验证工作流](../../.github/workflows/p2-core-source.yml)
-在 Windows 和 Linux x64 上运行 CoreCLR、Native AOT 和 ILVerify。首次双平台运行在
-合并提交 `8680ba0` 使用 SDK 10.0.404。同一 SDK 在 `3c4654b` 和 `49add1c` 的双平台
-验证也通过，覆盖拥有型格式化、闭合 trait 派发、移动检查和迭代器关联类型投影。
-[运行 46343341886](https://github.com/IoTSharp/RustSharp/actions/runs/46343341886) · [运行 46353262480](https://github.com/IoTSharp/RustSharp/actions/runs/46353262480) · [运行 46355349456](https://github.com/IoTSharp/RustSharp/actions/runs/46355349456)
+`Option` 和 `Result`、拥有型格式化、比较与哈希、闭合泛型移动检查，以及
+`Iterator::next` 和 `IntoIterator::into_iter` 的关联类型派发。
+候选 `e958c27` 使用 SDK `10.0.404` 在 Windows 和 Linux x64 上通过 CoreCLR、
+ILVerify 和 Native AOT 门禁。生成回归核对 88 项公开导出，独立 rustc 对照匹配 66 行输出。
+[候选 CI](https://github.com/IoTSharp/RustSharp/actions/runs/46356696194) · [候选工作流](../../.github/workflows/p2-core-source.yml)
 
 | ID | 状态 | 交付物 / 所有权 | 依赖 | 完成条件 | 证据 |
 | --- | --- | --- | --- | --- | --- |

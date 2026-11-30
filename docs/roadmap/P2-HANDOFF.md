@@ -1,14 +1,29 @@
 # P2 supervisor checkpoint
 
-Round 43 is 🚧 In progress. The provenance cwd repair component is ✅ Complete: the same old DLL returns 997 candidate entries from the repository root and zero from a capture subdirectory; ls-files is also cwd-relative, so changing only ls-tree is insufficient. Verification now resolves the Git top-level directory before all commands and path resolution, preserving the 4096 file cap and tracked/untracked input checks. The old four-control regression executes 4/4 with 1 pass and 3 failures; the fresh strict Release build passes all 4/4, including changed tracked and untracked compiler inputs outside the caller directory. [Repair evidence](../evidence/p2/provenance-cwd-repair-v1.json) preserves both originals. The real repository remains dirty and is not accepted as a clean candidate. P1 retains six open gates, P2 remains 8/101, and all phase closure flags remain false.
-
 English | [简体中文](P2-HANDOFF_zh.md) | [P2 contract](P2.md)
 
-## Current P2-01 runtime checkpoint — 2026-10-23
+## Current P2-01 acceptance — 2026-11-30
+
+P1 and P2-01.01 are ✅ Complete. Source candidate `e958c2747723b2ce0d426e46c87b5b8e146f3110` passes
+CoreCLR, original-PE ILVerify, and Native AOT on Windows and Linux x64 with
+the pinned .NET SDK `10.0.404`. The consumer covers 88 public exports and 66
+lines of UTF-8 golden output.
+[P1 completion record](../p1-completion.md) · [Candidate CI](https://github.com/IoTSharp/RustSharp/actions/runs/46356696194)
+
+P2-01.02 through P2-01.06 remain 🚧 In progress. Acceptance still needs the
+full frozen 42-case evidence, including which operation should reject in
+`hash-collision`. The current iterator interfaces advance state by value.
+[Current P2-01 roadmap](P2.md#p2-01)
+
+## Historical supervision checkpoint — Round 43
+
+Round 43 is 🚧 In progress. The provenance cwd repair component is ✅ Complete: the same old DLL returns 997 candidate entries from the repository root and zero from a capture subdirectory; ls-files is also cwd-relative, so changing only ls-tree is insufficient. Verification now resolves the Git top-level directory before all commands and path resolution, preserving the 4096 file cap and tracked/untracked input checks. The old four-control regression executes 4/4 with 1 pass and 3 failures; the fresh strict Release build passes all 4/4, including changed tracked and untracked compiler inputs outside the caller directory. [Repair evidence](../evidence/p2/provenance-cwd-repair-v1.json) preserves both originals. The real repository remains dirty and is not accepted as a clean candidate. P1 retains six open gates, P2 remains 8/101, and all phase closure flags remain false.
+
+## Historical P2-01 runtime checkpoint — 2026-10-23
 
 P2-01.01 is 🚧 In progress pending P1-GATE. The frozen `core-v1` contract records 42 cases, 28 members, seven families, six bounded targets, and exact canonical hash validation. The managed-hybrid `RustSharp.Runtime.Core` implementation passes 32/32 CoreCLR runtime cases plus Windows x64 and Ubuntu Linux x64 Native AOT smoke consumers for `Option`, `Result`, formatting, comparison, hashing, and iterators. P2-01.02–.06 remain 🚧 In progress because the Rust# generic enum front-end, language-level trait lowering, generated export inventory, ILVerify binding, and invalid generated-consumer diagnostics are still open. The P2 parent and phase remain open.
 
-## Current supervision entry — 2026-10-14
+## Historical supervision entry — 2026-10-14
 
 🚧 In progress: the sole new supervisor is chat
 `01a13917-a6b4-78e0-bd31-44600dd87b79`, bound to the unique active 30-minute
