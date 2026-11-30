@@ -34,6 +34,25 @@ fn is_positive(item: i32) -> bool {
     item > 0
 }
 
+fn some_positive(item: i32) -> Option<bool> {
+    println!("option mapper invoked");
+    if item > 0 { Option::Some(true) } else { Option::None }
+}
+
+fn checked_positive(item: i32) -> Result<bool, bool> {
+    println!("result mapper invoked");
+    if item > 0 { Result::Ok(true) } else { Result::Err(false) }
+}
+
+fn error_code(error: bool) -> i32 {
+    println!("error mapper invoked");
+    if error { 2 } else { 1 }
+}
+
+fn checked_item<I: iter::Iterator>(state: I, item: <I as iter::Iterator>::Item) -> <I as iter::Iterator>::Item {
+    item
+}
+
 fn basic_values() {
     let some: Option<i32> = option::some(7);
     let none: Option<i32> = option::none::<i32>();
@@ -109,6 +128,17 @@ fn enum_combinators() {
     let predicate_result = Result::<i32, bool>::Ok(47);
     println!("{}", predicate_result.is_ok() && Result::is_ok(&predicate_result));
     println!("{}", predicate_result.unwrap_or(0));
+
+    println!("{}", Option::Some(1).and_then(some_positive).unwrap_or(false));
+    println!("{}", Option::<i32>::None.and_then(some_positive).unwrap_or(false));
+    println!("{}", Result::<i32, bool>::Ok(1).and_then(checked_positive).unwrap_or(false));
+    println!("{}", Result::<i32, bool>::Err(true).and_then(checked_positive).unwrap_or(false));
+    println!("{}", Result::<i32, bool>::Ok(48).map_err(error_code).unwrap_or(0));
+    let mapped_error = match Result::<i32, bool>::Err(true).map_err(error_code) {
+        Result::Err(error) => error,
+        Result::Ok(_) => 0,
+    };
+    println!("{}", mapped_error);
 }
 
 fn mapped_iteration() {
@@ -125,7 +155,8 @@ fn mapped_iteration() {
     let mapped_chain = iter::map_chain(chain, double_with_trace);
     println!("chain constructed");
     let chain_first = iter::next_map_chain(iter::into_iter(mapped_chain));
-    println!("{}", chain_first.0.unwrap_or(0));
+    let item: <iter::MapChain<i32, i32> as iter::Iterator>::Item = chain_first.0.unwrap_or(0);
+    println!("{}", checked_item(iter::once(0), item));
     let chain_second = iter::next_map_chain(chain_first.1);
     println!("{}", chain_second.0.unwrap_or(0));
     let chain_end = iter::next_map_chain(chain_second.1);
@@ -163,6 +194,8 @@ fn scalar_traits() {
     println!("{}", <hash::DefaultHasher as hash::Hasher>::finish(trait_hash));
     let formatted = fmt::format(-17);
     println!("{}", formatted);
+    let formatted_unsigned = fmt::format(4294967295u32);
+    println!("{}", formatted_unsigned);
     let formatted_utf8 = format!("{}", "核运行");
     println!("{}", formatted_utf8);
     println!("{}", "核运行");

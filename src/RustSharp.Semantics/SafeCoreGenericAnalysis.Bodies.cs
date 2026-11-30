@@ -14,6 +14,7 @@ public static partial class SafeCoreGenericAnalysis
             private readonly Dictionary<SafeCoreSymbol, (RustType Type, bool Mutable)> locals = [];
             private readonly Dictionary<int, RustType> types = [];
             private readonly Dictionary<int, GenericFunctionInstance> calls = [];
+            private readonly List<GenericTraitMethodCall> traitCalls = [];
             private readonly Dictionary<int, int> constants = [];
             private readonly Dictionary<int, ulong> unsignedConstants = [];
             private readonly HashSet<int> diverges = [];
@@ -30,7 +31,10 @@ public static partial class SafeCoreGenericAnalysis
                 CollectSignatureEvidence(definition.Node, 0);
                 var plan = new GenericFunctionDefinition(Key(definition.Node.DeclaredSymbol!), definition.Parameters,
                     definition.ParameterTypes, definition.ReturnType,
-                    [.. calls.OrderBy(static entry => entry.Key).Select(static entry => entry.Value)], definition.Bounds);
+                    [.. calls.OrderBy(static entry => entry.Key).Select(static entry => entry.Value)], definition.Bounds)
+                {
+                    TraitCalls = [.. traitCalls],
+                };
                 return new(plan.Id, definition.Node, definition.Body, plan,
                     types.ToImmutableDictionary(), calls.ToImmutableDictionary());
             }
@@ -248,7 +252,7 @@ public static partial class SafeCoreGenericAnalysis
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The argument count does not match the function signature.");
                 // Rigid caller parameters and callee variables have distinct qualified identities.
                 if (expected is not null && !expected.Equals(Never))
-                    Infer(function.ReturnType, expected, bindings, node, 0);
+                    InferAssociatedCallType(function.ReturnType, expected, bindings, node);
                 for (int index = 0; index < function.ParameterTypes.Length; index++)
                 {
                     RustType template = function.ParameterTypes[index];
@@ -279,11 +283,12 @@ public static partial class SafeCoreGenericAnalysis
                     }
                     if (sharedReceiver && !actual.Equals(Never)) actual = SharedReceiverType(actual);
                     if (argumentNode.Id != originalArgument.Id && diverges.Contains(argumentNode.Id)) diverges.Add(originalArgument.Id);
-                    if (!actual.Equals(Never)) Infer(template, actual, bindings, argumentNode, 0);
+                    if (!actual.Equals(Never)) InferAssociatedCallType(template, actual, bindings, argumentNode);
                     if (resolved) Require(actual, substituted, argumentNode);
                 }
                 if (function.Parameters.Any(parameter => !bindings.ContainsKey(parameter)))
                     Fail(callee, SafeCoreGenericDiagnosticCodes.InvalidCall, "Type arguments cannot be inferred; supply explicit arguments or a result type.");
+                if (owner.enableCoreEnums) CheckAssociatedCallArguments(function.ParameterTypes, arguments, bindings);
                 var instance = new GenericFunctionInstance(Key(function.Node.DeclaredSymbol!),
                     [.. function.Parameters.Select(parameter => bindings[parameter])]);
                 foreach (RustType argument in instance.Arguments) owner.WellFormed(argument, definition.Bounds, 0);

@@ -29,6 +29,15 @@ true
 46
 true
 47
+option mapper invoked
+true
+false
+result mapper invoked
+true
+false
+48
+error mapper invoked
+2
 adapter constructed
 mapper invoked
 14
@@ -52,5 +61,6 @@ true
 true
 16569718506136686888
 -17
+4294967295
 核运行
 核运行

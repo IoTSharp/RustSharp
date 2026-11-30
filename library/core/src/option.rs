@@ -26,6 +26,13 @@ impl<T> Option<T> {
         }
     }
 
+    pub fn and_then<U>(self, mapper: fn(T) -> Option<U>) -> Option<U> {
+        match self {
+            Option::Some(item) => mapper(item),
+            Option::None => Option::None,
+        }
+    }
+
     pub fn unwrap_or(self, fallback: T) -> T {
         match self {
             Option::Some(item) => item,

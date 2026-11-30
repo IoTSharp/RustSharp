@@ -26,6 +26,20 @@ impl<T, E> Result<T, E> {
         }
     }
 
+    pub fn and_then<U>(self, mapper: fn(T) -> Result<U, E>) -> Result<U, E> {
+        match self {
+            Result::Ok(item) => mapper(item),
+            Result::Err(error) => Result::Err(error),
+        }
+    }
+
+    pub fn map_err<F>(self, mapper: fn(E) -> F) -> Result<T, F> {
+        match self {
+            Result::Ok(item) => Result::Ok(item),
+            Result::Err(error) => Result::Err(mapper(error)),
+        }
+    }
+
     pub fn unwrap_or(self, fallback: T) -> T {
         match self {
             Result::Ok(item) => item,

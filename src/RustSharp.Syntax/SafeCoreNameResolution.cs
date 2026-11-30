@@ -948,6 +948,12 @@ public static class SafeCoreNameResolution
             foreach (SafeCoreAssociatedItemSyntax item in trait.Items)
             {
                 if (!Step(item.Span)) return;
+                if (item is SafeCoreAssociatedTypeSyntax { Type: null } associatedType && IsPlainAssociatedType(associatedType))
+                {
+                    _ = AddSymbol(scope, associatedType.Name, SafeCoreSymbolKind.TypeAlias, SafeCoreSymbolNamespace.Type,
+                        isPublic: true, associatedType.Span, isImport: false, targetPath: null);
+                    continue;
+                }
                 if (item is not SafeCoreAssociatedFunctionSyntax { Body: null } method || !IsTraitFunction(method))
                 {
                     RejectNewSyntax(item.Span);
@@ -962,6 +968,10 @@ public static class SafeCoreNameResolution
         private static bool IsTraitFunction(SafeCoreAssociatedFunctionSyntax method) =>
             method is { IsConst: false, WhereClause: null, GenericParameters.Count: 0, Visibility.Kind: SafeCoreVisibilityKind.Private } &&
             method.Parameters.All(static parameter => parameter is { Receiver: null, Attributes.Count: 0 });
+
+        private static bool IsPlainAssociatedType(SafeCoreAssociatedTypeSyntax type) =>
+            type is { GenericParameters.Count: 0, Bounds.Count: 0, WhereClause: null, Attributes.Count: 0,
+                Visibility.Kind: SafeCoreVisibilityKind.Private };
 
         private void CollectImplementation(SafeCoreImplSyntax implementation, ScopeBuilder parent)
         {
@@ -978,7 +988,9 @@ public static class SafeCoreNameResolution
                 destructor.ReturnType is null or SafeCoreUnitTypeSyntax;
             bool hasMethods = _options.EnableInherentAssociatedFunctions && implementation.Items.Count != 0 &&
                 implementation.GenericParameters.Count == 0 && implementation.WhereClause is null;
-            if (!isDrop && (implementation.Trait is not SafeCorePathTypeSyntax || implementation.Items.Count != 0 && !hasMethods))
+            bool hasAssociatedTypes = _options.EnableInherentAssociatedFunctions &&
+                implementation.Items.Any(static item => item is SafeCoreAssociatedTypeSyntax);
+            if (!isDrop && (implementation.Trait is not SafeCorePathTypeSyntax || implementation.Items.Count != 0 && !hasMethods && !hasAssociatedTypes))
             {
                 RejectNewSyntax(implementation.Span);
                 return;
@@ -990,12 +1002,14 @@ public static class SafeCoreNameResolution
             scope.Span = implementation.Span;
             _itemScopes[implementation] = scope;
             CollectGenericParameters(implementation.GenericParameters, scope);
-            if (!isDrop && !hasMethods) return;
+            if (!isDrop && !hasMethods && !hasAssociatedTypes) return;
             var methods = new List<SafeCoreFunctionSyntax>();
             foreach (SafeCoreAssociatedItemSyntax item in implementation.Items)
             {
                 if (!Step(item.Span)) return;
-                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null } associated || !isDrop && !IsTraitFunction(associated))
+                if (!isDrop && item is SafeCoreAssociatedTypeSyntax { Type: not null } assignment && IsPlainAssociatedType(assignment))
+                    continue;
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null } associated || !isDrop && (!hasMethods || !IsTraitFunction(associated)))
                 {
                     RejectNewSyntax(item.Span);
                     return;
@@ -1961,6 +1975,14 @@ public static class SafeCoreNameResolution
                                 ResolveTraitPath(implementation.Trait, implementationScope, depth + 1);
                             ResolveType(implementation.SelfType, implementationScope, depth + 1);
                             ResolveWhereBounds(implementation.WhereClause, implementationScope, depth + 1);
+                            if (_options.EnableInherentAssociatedFunctions)
+                            {
+                                foreach (SafeCoreAssociatedTypeSyntax assignment in implementation.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                                {
+                                    if (!Step(assignment.Span)) return;
+                                    if (assignment.Type is { } type) ResolveType(type, implementationScope, depth + 1);
+                                }
+                            }
                             if (_implementationFunctions.TryGetValue(implementation, out IReadOnlyList<SafeCoreFunctionSyntax>? methods))
                             {
                                 foreach (SafeCoreFunctionSyntax method in methods)
@@ -2626,6 +2648,12 @@ public static class SafeCoreNameResolution
                     }
                     case SafeCoreReferenceTypeSyntax reference:
                         ResolveType(reference.Inner, scope, depth + 1);
+                        break;
+                    case SafeCoreQualifiedPathTypeSyntax { Trait: SafeCorePathTypeSyntax traitPath,
+                        Segments: [{ HasGenericArguments: false, HasFunctionArguments: false }] } projection
+                        when _options.EnableInherentAssociatedFunctions:
+                        ResolveType(projection.SelfType, scope, depth + 1);
+                        ResolveTraitPath(traitPath, scope, depth + 1);
                         break;
                     case SafeCoreTupleTypeSyntax tuple:
                         for (var index = 0; index < tuple.Elements.Count; index++)

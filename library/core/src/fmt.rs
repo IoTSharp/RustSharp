@@ -72,7 +72,7 @@ pub fn write_usize(value: usize) {
     println!("{}", <usize as Display>::fmt(value));
 }
 
-/// Converts a signed integer to owned text.
-pub fn format(value: i32) -> String {
-    <i32 as Display>::fmt(value)
+/// Formats a display value as owned text.
+pub fn format<T: Display>(value: T) -> String {
+    <T as Display>::fmt(value)
 }

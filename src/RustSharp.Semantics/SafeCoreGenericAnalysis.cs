@@ -254,6 +254,7 @@ public static partial class SafeCoreGenericAnalysis
             foreach (SafeCoreHirNode implementation in implNodes) DefineImplementation(implementation);
             Step(implNodes.Count > 0 ? implNodes[0] : hir.Root!);
             traits = new GenericTraitSolver([.. implementations]).CreateSession(budget);
+            if (enableCoreEnums) NormalizeAssociatedSignatures();
             foreach (GenericTraitImplementation implementation in implementations)
             {
                 foreach (GenericTraitObligation bound in implementation.Bounds)
@@ -314,7 +315,8 @@ public static partial class SafeCoreGenericAnalysis
             }
             Step(hir.Root!);
             GenericMonomorphizationResult plan = GenericMonomorphization.Plan(
-                [.. functions.Select(static f => f.PlanDefinition)], roots.ToImmutable(), traits, budget);
+                [.. functions.Select(static f => f.PlanDefinition)], roots.ToImmutable(), traits, budget, ResolveTraitMethod,
+                hasProjections ? (type, function) => NormalizeAssociatedType(type, definitions[function].Node, 0) : null);
             if (!plan.IsSuccess)
             {
                 throw new GenericFailure(
@@ -342,6 +344,11 @@ public static partial class SafeCoreGenericAnalysis
                     Step(hir.GetNode(entry.Key));
                     calls.Add(entry.Key, new(entry.Value.FunctionId,
                         [.. entry.Value.Arguments.Select(type => Substitute(type, bindings))]));
+                }
+                foreach (var entry in planned.TraitCalls)
+                {
+                    Step(hir.GetNode(entry.Key));
+                    calls.Add(entry.Key, entry.Value);
                 }
                 specializations.Add(new(planned.Instance, definition.Declaration, bindings, planned,
                     types.ToImmutable(), calls.ToImmutable()));
@@ -524,7 +531,9 @@ public static partial class SafeCoreGenericAnalysis
             if (definition.Parameters.Length != 0 && traitDefinition.SuperTraits.Count != 0)
                 Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Implementing a trait with supertraits requires a concrete self type.");
             var obligations = definition.Bounds.AddRange(traitDefinition.SuperTraits.Select(parent => new GenericTraitObligation(parent, target)));
-            implementations.Add(new(id, trait, target, definition.Parameters, obligations));
+            var traitImplementation = new GenericTraitImplementation(id, trait, target, definition.Parameters, obligations);
+            implementations.Add(traitImplementation);
+            if (enableCoreEnums) BindAssociatedTypes(node, definition, traitDefinition, traitImplementation);
             BindTraitMethods(node, id, traitDefinition, target, definition.Parameters.Length != 0);
         }
 
@@ -570,6 +579,9 @@ public static partial class SafeCoreGenericAnalysis
                 case N.UnitType: type = RustType.Unit; break;
                 case N.FunctionType when enableCoreEnums:
                     type = FunctionValueType(node, owner, depth);
+                    break;
+                case N.QualifiedAssociatedType when enableCoreEnums:
+                    type = ProjectionType(node, owner, depth);
                     break;
                 case N.TupleType:
                     budget.Count(node.ChildIds.Count);
@@ -687,6 +699,8 @@ public static partial class SafeCoreGenericAnalysis
         private RustType Substitute(RustType type, IReadOnlyDictionary<string, RustType> bindings)
         {
             RustType result = GenericTypes.Substitute(type, bindings, budget, 0);
+            if (associatedTypes.Count != 0 && traits is not null)
+                result = NormalizeAssociatedType(result, Current, 0);
             GenericTypes.Key(result, budget);
             return result;
         }
@@ -698,7 +712,8 @@ public static partial class SafeCoreGenericAnalysis
         private IEnumerable<SafeCoreHirNode> Parts(SafeCoreHirNode node) => node.ChildIds.Select(hir.GetNode);
         private SafeCoreHirNode Child(SafeCoreHirNode node, int index) => hir.GetNode(node.ChildIds[index]);
         private static string Key(SafeCoreSymbol symbol) => symbol.ResolvedImportTargetQualifiedName ?? symbol.QualifiedName;
-        private static bool IsType(SafeCoreHirNode node) => node.Kind is >= N.PathType and <= N.NeverType or N.FunctionType or N.InferredType;
+        private static bool IsType(SafeCoreHirNode node) => node.Kind is >= N.PathType and <= N.NeverType or
+            N.FunctionType or N.InferredType or N.QualifiedAssociatedType;
         private static RustType Tuple(RustType[] parts) => parts.Length == 0 ? RustType.Unit : RustType.Named("$tuple", parts);
         private static void Documentation(SafeCoreHirNode node)
         {

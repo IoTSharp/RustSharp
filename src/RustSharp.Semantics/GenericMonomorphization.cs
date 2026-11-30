@@ -5,6 +5,8 @@ namespace RustSharp.Semantics;
 
 public sealed record GenericFunctionInstance(string FunctionId, ImmutableArray<RustType> Arguments);
 
+internal sealed record GenericTraitMethodCall(int NodeId, string Trait, string Method, RustType Target);
+
 /// <summary>A structural call/signature template, supplied by a future typed HIR integration.</summary>
 public sealed record GenericFunctionDefinition(
     string Id,
@@ -12,13 +14,20 @@ public sealed record GenericFunctionDefinition(
     ImmutableArray<RustType> ParameterTypes,
     RustType ReturnType,
     ImmutableArray<GenericFunctionInstance> Calls,
-    ImmutableArray<GenericTraitObligation> Bounds);
+    ImmutableArray<GenericTraitObligation> Bounds)
+{
+    internal ImmutableArray<GenericTraitMethodCall> TraitCalls { get; init; } = [];
+}
 
 public sealed record GenericMonomorphizedFunction(
     GenericFunctionInstance Instance,
     ImmutableArray<RustType> ParameterTypes,
     RustType ReturnType,
-    ImmutableArray<GenericFunctionInstance> Calls);
+    ImmutableArray<GenericFunctionInstance> Calls)
+{
+    internal ImmutableDictionary<int, GenericFunctionInstance> TraitCalls { get; init; } =
+        ImmutableDictionary<int, GenericFunctionInstance>.Empty;
+}
 
 public sealed record GenericMonomorphizationResult(
     GenericAnalysisStatus Status,
@@ -57,19 +66,28 @@ public static class GenericMonomorphization
         ImmutableArray<GenericFunctionDefinition> definitions,
         ImmutableArray<GenericFunctionInstance> roots,
         GenericTraitSession traits,
-        GenericBudget budget) => new Planner(definitions, traits, budget).Plan(roots);
+        GenericBudget budget,
+        Func<GenericTraitMethodCall, GenericFunctionInstance>? resolveTraitMethod = null,
+        Func<RustType, string, RustType>? normalizeClosedType = null) =>
+        new Planner(definitions, traits, budget, resolveTraitMethod, normalizeClosedType).Plan(roots);
 
     private sealed class Planner
     {
         private readonly GenericBudget budget;
         private readonly GenericTraitSession traits;
+        private readonly Func<GenericTraitMethodCall, GenericFunctionInstance>? resolveTraitMethod;
+        private readonly Func<RustType, string, RustType>? normalizeClosedType;
         private readonly Dictionary<string, GenericFunctionDefinition> definitions = new(StringComparer.Ordinal);
         private readonly SortedDictionary<string, GenericFunctionInstance> pending = new(StringComparer.Ordinal);
         private readonly SortedDictionary<string, GenericMonomorphizedFunction> instances = new(StringComparer.Ordinal);
 
-        public Planner(ImmutableArray<GenericFunctionDefinition> definitions, GenericTraitSession traits, GenericBudget budget)
+        public Planner(ImmutableArray<GenericFunctionDefinition> definitions, GenericTraitSession traits, GenericBudget budget,
+            Func<GenericTraitMethodCall, GenericFunctionInstance>? resolveTraitMethod,
+            Func<RustType, string, RustType>? normalizeClosedType)
         {
             this.budget = budget;
+            this.resolveTraitMethod = resolveTraitMethod;
+            this.normalizeClosedType = normalizeClosedType;
             budget.Count(definitions.IsDefault ? -1 : definitions.Length);
             foreach (GenericFunctionDefinition definition in definitions)
             {
@@ -94,6 +112,17 @@ public static class GenericMonomorphization
                     if (bound is null) throw Invalid("A function bound must not be null.");
                     budget.Name(bound.Trait);
                     GenericTypes.Key(bound.Target, budget, parameters: parameters);
+                }
+
+                budget.Count(definition.TraitCalls.Length);
+                if (!definition.TraitCalls.IsEmpty && resolveTraitMethod is null)
+                    throw Invalid("Trait call templates require a checked method resolver.");
+                foreach (GenericTraitMethodCall call in definition.TraitCalls)
+                {
+                    budget.Step();
+                    budget.Name(call.Trait);
+                    budget.Name(call.Method);
+                    GenericTypes.Key(call.Target, budget, parameters: parameters);
                 }
 
                 if (!this.definitions.TryAdd(definition.Id, definition)) throw Invalid("Function identifiers must be unique.");
@@ -131,12 +160,11 @@ public static class GenericMonomorphization
                     bindings.Add(definition.Parameters[index], instance.Arguments[index]);
                 }
 
-                ImmutableArray<RustType> parameterTypes = SubstituteTypes(definition.ParameterTypes, bindings);
-                RustType returnType = GenericTypes.Substitute(definition.ReturnType, bindings, budget, 0);
-                GenericTypes.Key(returnType, budget, requireClosed: true);
+                ImmutableArray<RustType> parameterTypes = CloseTypes(definition.ParameterTypes, bindings, definition.Id);
+                RustType returnType = CloseType(definition.ReturnType, bindings, definition.Id);
                 foreach (GenericTraitObligation bound in definition.Bounds)
                 {
-                    RustType target = GenericTypes.Substitute(bound.Target, bindings, budget, 0);
+                    RustType target = CloseType(bound.Target, bindings, definition.Id);
                     traits.Resolve(new(bound.Trait, target), 0);
                 }
 
@@ -144,11 +172,24 @@ public static class GenericMonomorphization
                 foreach (GenericFunctionInstance template in definition.Calls)
                 {
                     budget.Step();
-                    var call = new GenericFunctionInstance(template.FunctionId, SubstituteTypes(template.Arguments, bindings));
+                    var call = new GenericFunctionInstance(template.FunctionId, CloseTypes(template.Arguments, bindings, definition.Id));
                     calls.TryAdd(InstanceKey(call), call);
                 }
 
-                instances.Add(entry.Key, new(instance, parameterTypes, returnType, [.. calls.Values]));
+                var traitCalls = ImmutableDictionary.CreateBuilder<int, GenericFunctionInstance>();
+                foreach (GenericTraitMethodCall template in definition.TraitCalls)
+                {
+                    budget.Step();
+                    RustType target = CloseType(template.Target, bindings, definition.Id);
+                    GenericFunctionInstance call = resolveTraitMethod!(template with { Target = target });
+                    traitCalls.Add(template.NodeId, call);
+                    calls.TryAdd(InstanceKey(call), call);
+                }
+
+                instances.Add(entry.Key, new(instance, parameterTypes, returnType, [.. calls.Values])
+                {
+                    TraitCalls = traitCalls.ToImmutable(),
+                });
                 foreach (GenericFunctionInstance call in calls.Values) Enqueue(call);
             }
 
@@ -197,17 +238,24 @@ public static class GenericMonomorphization
             foreach (RustType type in types) GenericTypes.Key(type, budget, parameters: parameters);
         }
 
-        private ImmutableArray<RustType> SubstituteTypes(ImmutableArray<RustType> types, Dictionary<string, RustType> bindings)
+        private ImmutableArray<RustType> CloseTypes(ImmutableArray<RustType> types, Dictionary<string, RustType> bindings,
+            string function)
         {
             var result = ImmutableArray.CreateBuilder<RustType>(types.Length);
             foreach (RustType type in types)
             {
-                RustType closed = GenericTypes.Substitute(type, bindings, budget, 0);
-                GenericTypes.Key(closed, budget, requireClosed: true);
-                result.Add(closed);
+                result.Add(CloseType(type, bindings, function));
             }
 
             return result.ToImmutable();
+        }
+
+        private RustType CloseType(RustType type, Dictionary<string, RustType> bindings, string function)
+        {
+            RustType closed = GenericTypes.Substitute(type, bindings, budget, 0);
+            if (normalizeClosedType is not null) closed = normalizeClosedType(closed, function);
+            GenericTypes.Key(closed, budget, requireClosed: true);
+            return closed;
         }
 
         private static GenericFailure Invalid(string message) => new(GenericAnalysisStatus.InvalidInput, message);

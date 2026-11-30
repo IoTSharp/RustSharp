@@ -454,6 +454,8 @@ public static class SafeCoreHirLowering
                 }
                 foreach (SafeCoreAssociatedFunctionSyntax method in syntax.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
                     AddChild(node, LowerTraitMethod(method));
+                foreach (SafeCoreAssociatedTypeSyntax associatedType in syntax.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                    AddChild(node, LowerAssociatedType(associatedType));
                 return node.Id;
             }
             finally { Exit(); }
@@ -519,6 +521,8 @@ public static class SafeCoreHirLowering
                     AddChild(node, LowerType(syntax.SelfType, requireBinding: true));
                 }
                 LowerWhereBounds(syntax.WhereClause, node);
+                foreach (SafeCoreAssociatedTypeSyntax associatedType in syntax.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                    AddChild(node, LowerAssociatedType(associatedType));
                 if (isDrop &&
                     syntax.Items.Count == 1 && syntax.Items[0] is SafeCoreAssociatedFunctionSyntax associated &&
                     associated.Name == "drop" && associated.Body is not null)
@@ -1644,9 +1648,36 @@ public static class SafeCoreHirLowering
             SafeCoreUnitTypeSyntax unit => LowerLeaf(SafeCoreHirNodeKind.UnitType, unit.Span),
             SafeCoreNeverTypeSyntax never => LowerLeaf(SafeCoreHirNodeKind.NeverType, never.Span),
             SafeCoreFunctionTypeSyntax function => LowerFunctionType(function, requireBinding),
+            SafeCoreQualifiedPathTypeSyntax projection => LowerQualifiedAssociatedType(projection, requireBinding),
             SafeCoreInferredTypeSyntax inferred => LowerLeaf(SafeCoreHirNodeKind.InferredType, inferred.Span),
             _ => Unsupported(syntax.Span, "type"),
         };
+
+        private int LowerAssociatedType(SafeCoreAssociatedTypeSyntax syntax)
+        {
+            if (!TryCreateNode(SafeCoreHirNodeKind.AssociatedType, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Name))) return -1;
+            try
+            {
+                if (syntax.Type is { } type) AddChild(node, LowerType(type, requireBinding: true));
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
+
+        private int LowerQualifiedAssociatedType(SafeCoreQualifiedPathTypeSyntax syntax, bool requireBinding)
+        {
+            if (syntax.Trait is null || syntax.Segments.Count != 1) return Unsupported(syntax.Span, "associated type projection");
+            if (!TryCreateNode(SafeCoreHirNodeKind.QualifiedAssociatedType, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Segments[0].Name))) return -1;
+            try
+            {
+                AddChild(node, LowerType(syntax.SelfType, requireBinding));
+                AddChild(node, LowerType(syntax.Trait, requireBinding));
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
 
         private int LowerFunctionType(SafeCoreFunctionTypeSyntax syntax, bool requireBinding)
         {

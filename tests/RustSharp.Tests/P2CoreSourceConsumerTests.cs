@@ -84,15 +84,18 @@ internal static class P2CoreSourceConsumerTests
             "hash::Hash::hash:Function", "hash::Hasher::finish:Function",
             "hash::write_bool:Function", "hash::write_i32:Function", "hash::write_u32:Function", "hash::write_usize:Function",
             "iter:Module", "iter::Iterator:Trait", "iter::IntoIterator:Trait", "iter::Once:Struct", "iter::Map:Struct",
+            "iter::Iterator::Item:TypeAlias",
             "iter::empty:Function", "iter::once:Function", "iter::next:Function", "iter::into_iter:Function", "iter::map:Function", "iter::next_map:Function",
             "iter::Chain:Struct", "iter::MapChain:Struct", "iter::chain:Function", "iter::next_chain:Function", "iter::map_chain:Function", "iter::next_map_chain:Function",
             "option:Module", "option::Option:Enum", "option::Option::None:EnumVariant", "option::Option::Some:EnumVariant",
             "option::Option::none:Function", "option::Option::some:Function", "option::Option::is_some:Function",
             "option::Option::map:Function", "option::Option::unwrap_or:Function",
+            "option::Option::and_then:Function",
             "option::none:Function", "option::some:Function", "option::is_some:Function", "option::unwrap_or:Function",
             "result:Module", "result::Result:Enum", "result::Result::Ok:EnumVariant", "result::Result::Err:EnumVariant",
             "result::Result::ok:Function", "result::Result::err:Function", "result::Result::is_ok:Function",
             "result::Result::map:Function", "result::Result::unwrap_or:Function",
+            "result::Result::and_then:Function", "result::Result::map_err:Function",
             "result::ok:Function", "result::err:Function", "result::is_ok:Function", "result::unwrap_or:Function",
         ]);
 
@@ -282,6 +285,16 @@ internal static class P2CoreSourceConsumerTests
                 iter::next(iterator);
             }
             """, SafeCoreOwnershipDiagnosticCodes.UseAfterMove);
+        Reject("""
+            use core::option::Option;
+            fn wrong(value: i32) -> bool { value > 0 }
+            fn main() { Option::some(1).and_then(wrong); }
+            """, SafeCoreGenericDiagnosticCodes.InvalidCall);
+        Reject("""
+            use core::result::Result;
+            fn wrong(value: i32) -> Result<i32, i32> { Result::Err(value) }
+            fn main() { Result::<i32, bool>::Ok(1).and_then(wrong); }
+            """, SafeCoreGenericDiagnosticCodes.InvalidCall);
         return Task.CompletedTask;
 
         void Reject(string source, string expectedCode)

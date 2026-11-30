@@ -1,7 +1,9 @@
 use crate::option::Option;
 
-/// Marks a core-v1 iterator state.
-pub trait Iterator {}
+/// Associates a core-v1 iterator state with its item type.
+pub trait Iterator {
+    type Item;
+}
 
 /// Marks states supported by the consuming into_iter adapter.
 pub trait IntoIterator {}
@@ -29,10 +31,10 @@ pub struct MapChain<T, U> {
     mapper: fn(T) -> U,
 }
 
-impl<T> Iterator for Once<T> {}
-impl<T, U> Iterator for Map<T, U> {}
-impl<T> Iterator for Chain<T> {}
-impl<T, U> Iterator for MapChain<T, U> {}
+impl<T> Iterator for Once<T> { type Item = T; }
+impl<T, U> Iterator for Map<T, U> { type Item = U; }
+impl<T> Iterator for Chain<T> { type Item = T; }
+impl<T, U> Iterator for MapChain<T, U> { type Item = U; }
 impl<T> IntoIterator for Once<T> {}
 impl<T, U> IntoIterator for Map<T, U> {}
 impl<T> IntoIterator for Chain<T> {}
