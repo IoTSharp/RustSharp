@@ -51,6 +51,8 @@ public sealed class DefaultHasher
 
     public void WriteByte(byte value) => Write([value]);
 
+    public void WriteBoolean(bool value) => WriteByte(value ? (byte)1 : (byte)0);
+
     public void WriteInt32(int value)
     {
         Span<byte> bytes = stackalloc byte[4];
@@ -62,6 +64,13 @@ public sealed class DefaultHasher
     {
         Span<byte> bytes = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, value);
+        Write(bytes);
+    }
+
+    public void WriteUInt64(ulong value)
+    {
+        Span<byte> bytes = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes, value);
         Write(bytes);
     }
 

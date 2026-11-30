@@ -24,7 +24,8 @@ public static class SafeCoreGenericMetadata
         writer.WriteString("traitProfile", "bounded-traits-v1");
         writer.WriteString("linkage", "source-linked-crates");
         writer.WriteStartArray("crates");
-        foreach (SafeCoreCrate crate in program.Hir.NameResolution!.Crates.OrderBy(static value => value.ScopePath, StringComparer.Ordinal))
+        SafeCoreNameResolutionResult names = program.Hir.NameResolution!;
+        foreach (SafeCoreCrate crate in names.Crates.OrderBy(static value => value.ScopePath, StringComparer.Ordinal))
         {
             Step();
             writer.WriteStartObject();
@@ -39,6 +40,8 @@ public static class SafeCoreGenericMetadata
             writer.WriteEndObject(); writer.WriteEndObject();
         }
         writer.WriteEndArray();
+        if (program.Profile == SafeCoreGenericAnalysis.CoreProfile)
+            WritePublicExports(names);
         writer.WriteStartArray("hir");
         foreach (SafeCoreHirNode node in program.Hir.Nodes)
         {
@@ -109,6 +112,61 @@ public static class SafeCoreGenericMetadata
         foreach (string implementation in program.Plan.SelectedImplementations) { Step(); writer.WriteStringValue(implementation); }
         writer.WriteEndArray(); writer.WriteEndObject(); writer.Flush(); Step();
         return stream.ToArray();
+
+        void WritePublicExports(SafeCoreNameResolutionResult resolution)
+        {
+            var scopes = new Dictionary<string, SafeCoreScope>(StringComparer.Ordinal);
+            foreach (SafeCoreScope scope in resolution.Scopes)
+            {
+                Step();
+                scopes.Add(scope.Path, scope);
+            }
+
+            // Each linked crate has its own public root. The synthetic module
+            // holding its source is not an export of the consuming crate.
+            var roots = new SortedSet<string>(StringComparer.Ordinal) { resolution.RootScope!.Path };
+            foreach (SafeCoreCrate crate in resolution.Crates)
+            {
+                Step();
+                roots.Add(crate.ScopePath);
+            }
+
+            writer.WriteStartArray("publicExports");
+            foreach (string root in roots)
+            {
+                Step();
+                if (scopes.TryGetValue(root, out SafeCoreScope? scope))
+                    WriteScope(root, scope);
+            }
+            writer.WriteEndArray();
+
+            void WriteScope(string root, SafeCoreScope scope)
+            {
+                foreach (SafeCoreSymbol symbol in scope.Symbols.OrderBy(static value => value.QualifiedName, StringComparer.Ordinal)
+                    .ThenBy(static value => value.Namespace))
+                {
+                    Step();
+                    if (symbol.VisibilityScopePath is not null || symbol.IsAnonymousImport ||
+                        roots.Contains(symbol.QualifiedName) || symbol.Kind is SafeCoreSymbolKind.GenericParameter)
+                        continue;
+
+                    writer.WriteStartObject();
+                    writer.WriteString("crate", root);
+                    writer.WriteString("path", symbol.QualifiedName[(root.Length + 2)..]);
+                    writer.WriteString("kind", symbol.Kind.ToString());
+                    writer.WriteString("namespace", symbol.Namespace.ToString());
+                    if (symbol.ResolvedImportTargetQualifiedName is { } target)
+                        writer.WriteString("target", target);
+                    writer.WriteEndObject();
+
+                    // Enum variants expose payloads in patterns, not as paths.
+                    // Import entries identify their canonical target.
+                    if (symbol.Kind is (SafeCoreSymbolKind.Module or SafeCoreSymbolKind.Enum or SafeCoreSymbolKind.Struct) &&
+                        scopes.TryGetValue(symbol.QualifiedName, out SafeCoreScope? members))
+                        WriteScope(root, members);
+                }
+            }
+        }
 
         void WriteSymbol(string property, SafeCoreSymbol? symbol)
         {

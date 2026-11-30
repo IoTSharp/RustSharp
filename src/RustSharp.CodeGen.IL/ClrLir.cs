@@ -56,6 +56,8 @@ public enum ClrLirTypeKind
     Value,
     /// <summary>A managed by-reference signature type (&amp;T).</summary>
     ByReference,
+    U32,
+    U64,
 }
 
 /// <summary>A small, value-typed CLR type descriptor used by LIR instructions.</summary>
@@ -66,6 +68,8 @@ public readonly record struct ClrLirType(ClrLirTypeKind Kind)
     public bool IsMutable { get; init; }
     public static ClrLirType Void => new(ClrLirTypeKind.Void);
     public static ClrLirType I32 => new(ClrLirTypeKind.I32);
+    public static ClrLirType U32 => new(ClrLirTypeKind.U32);
+    public static ClrLirType U64 => new(ClrLirTypeKind.U64);
     public static ClrLirType Bool => new(ClrLirTypeKind.Bool);
     public static ClrLirType Text => new(ClrLirTypeKind.Text);
     public static ClrLirType Any => new(ClrLirTypeKind.Any);
@@ -110,6 +114,8 @@ public readonly record struct ClrLirType(ClrLirTypeKind Kind)
             : Name is null && Kind is (
                 ClrLirTypeKind.Void or
                 ClrLirTypeKind.I32 or
+                ClrLirTypeKind.U32 or
+                ClrLirTypeKind.U64 or
                 ClrLirTypeKind.Bool or
                 ClrLirTypeKind.Text or
                 ClrLirTypeKind.Any);
@@ -121,6 +127,8 @@ public readonly record struct ClrLirType(ClrLirTypeKind Kind)
             return false;
         string token = Name;
         if (token is "I32") { element = I32; return true; }
+        if (token is "U32") { element = U32; return true; }
+        if (token is "U64") { element = U64; return true; }
         if (token is "Bool") { element = Bool; return true; }
         if (token is "Text") { element = Text; return true; }
         if (token is "Any") { element = Any; return true; }
@@ -174,6 +182,7 @@ public sealed record ClrLirValueType
     public string Name { get; }
     public ImmutableArray<ClrLirField> Fields { get; }
     public ClrLirType Type => ClrLirType.Value(Name);
+    public bool IsPublic { get; init; } = true;
     /// <summary>Emit typed, reflection-free field accessors for GC-owned MIR references.</summary>
     public bool ImplementsMirValue { get; init; }
     public string? ExternalAssemblyName { get; init; }
@@ -321,6 +330,8 @@ public static class SafeCoreDropCleanupProfiles
 public abstract record ClrLirInstruction;
 
 public sealed record ClrLirLoadInt32(int Value) : ClrLirInstruction;
+public sealed record ClrLirLoadUInt32(uint Value) : ClrLirInstruction;
+public sealed record ClrLirLoadUInt64(ulong Value) : ClrLirInstruction;
 public sealed record ClrLirLoadNull : ClrLirInstruction;
 public sealed record ClrLirLoadType(ClrLirType Type) : ClrLirInstruction;
 public sealed record ClrLirBox(ClrLirType Type) : ClrLirInstruction;
@@ -398,6 +409,10 @@ public sealed record ClrLirReadField : ClrLirInstruction
 }
 /// <summary>Formats i32 using the invariant .NET format provider, independent of host culture.</summary>
 public sealed record ClrLirFormatInt32 : ClrLirInstruction;
+/// <summary>Formats an unsigned integer using the invariant .NET format provider.</summary>
+public sealed record ClrLirFormatUnsigned(ClrLirType Type) : ClrLirInstruction;
+/// <summary>Converts between scalar integers with Rust's truncation and sign-extension rules.</summary>
+public sealed record ClrLirIntegerCast(ClrLirType Source, ClrLirType Target) : ClrLirInstruction;
 
 public enum ClrLirBinaryOperator
 {
@@ -410,6 +425,8 @@ public enum ClrLirBinaryOperator
     ExclusiveOr,
     And,
     Or,
+    Divide,
+    Remainder,
 }
 
 public sealed record ClrLirBinary(ClrLirBinaryOperator Operator, ClrLirType OperandType) : ClrLirInstruction;
@@ -754,7 +771,7 @@ public sealed class ClrLirMethod
                 }
 
                 maximumStackDepth = Math.Max(maximumStackDepth, instruction is ClrLirThrowIndexOutOfRange
-                    ? inputDepth + 1 : stack.Length + (instruction is ClrLirFormatInt32 ? 1 : 0));
+                    ? inputDepth + 1 : stack.Length + (instruction is ClrLirFormatInt32 or ClrLirFormatUnsigned ? 1 : 0));
                 if (maximumStackDepth > ushort.MaxValue)
                 {
                     diagnostics.Add(new("LIR017", "Evaluation stack exceeds the ECMA-335 maxstack limit.", block.Label, index));
@@ -854,6 +871,12 @@ public sealed class ClrLirMethod
             case ClrLirLoadInt32:
                 stack = stack.Add(ClrLirType.I32);
                 return true;
+            case ClrLirLoadUInt32:
+                stack = stack.Add(ClrLirType.U32);
+                return true;
+            case ClrLirLoadUInt64:
+                stack = stack.Add(ClrLirType.U64);
+                return true;
             case ClrLirLoadLocalAddress address:
                 if (!TryGetLocal(address.Index, blockLabel, instructionIndex, diagnostics, out ClrLirLocal addressed)) return false;
                 if (!addressed.Type.IsKnown || addressed.Type.Kind is ClrLirTypeKind.ByReference or ClrLirTypeKind.Void)
@@ -927,10 +950,29 @@ public sealed class ClrLirMethod
                 if (!TryPop(ClrLirType.I32, ref stack, blockLabel, instructionIndex, diagnostics)) return false;
                 stack = stack.Add(ClrLirType.Text);
                 return true;
+            case ClrLirFormatUnsigned format:
+                if (format.Type != ClrLirType.U32 && format.Type != ClrLirType.U64)
+                {
+                    diagnostics.Add(new("LIR016", "Unsigned formatting requires u32 or u64.", blockLabel, instructionIndex));
+                    return false;
+                }
+                if (!TryPop(format.Type, ref stack, blockLabel, instructionIndex, diagnostics)) return false;
+                stack = stack.Add(ClrLirType.Text);
+                return true;
+            case ClrLirIntegerCast cast:
+                if ((cast.Source != ClrLirType.Bool && !IsInteger(cast.Source)) || !IsInteger(cast.Target))
+                {
+                    diagnostics.Add(new("LIR016", "A scalar integer cast requires an integral operand and result.", blockLabel, instructionIndex));
+                    return false;
+                }
+                if (!TryPop(cast.Source, ref stack, blockLabel, instructionIndex, diagnostics)) return false;
+                stack = stack.Add(cast.Target);
+                return true;
             case ClrLirBinary binary:
                 bool comparison = binary.Operator is ClrLirBinaryOperator.Equal or ClrLirBinaryOperator.LessThan or ClrLirBinaryOperator.GreaterThan;
-                bool validOperand = binary.OperandType == ClrLirType.I32 ||
-                    (binary.OperandType == ClrLirType.Bool && binary.Operator is ClrLirBinaryOperator.Equal or ClrLirBinaryOperator.ExclusiveOr or ClrLirBinaryOperator.And or ClrLirBinaryOperator.Or);
+                bool validOperand = IsInteger(binary.OperandType) ||
+                    (binary.OperandType == ClrLirType.Bool && (comparison ||
+                        binary.Operator is ClrLirBinaryOperator.ExclusiveOr or ClrLirBinaryOperator.And or ClrLirBinaryOperator.Or));
                 if (!Enum.IsDefined(binary.Operator) || !validOperand)
                 {
                     diagnostics.Add(new("LIR016", "Invalid binary operator or operand type.", blockLabel, instructionIndex));
@@ -987,6 +1029,9 @@ public sealed class ClrLirMethod
                 return false;
         }
     }
+
+    private static bool IsInteger(ClrLirType type) =>
+        type == ClrLirType.I32 || type == ClrLirType.U32 || type == ClrLirType.U64;
 
     private static bool ValidateIndirectType(ClrLirType type, string blockLabel, int instructionIndex,
         ImmutableArray<ClrLirDiagnostic>.Builder diagnostics)
@@ -1226,6 +1271,7 @@ internal sealed class ClrLirValueTypeSet
     private void ValidateDefinition(ClrLirValueType definition)
     {
         if (!byName.TryGetValue(definition.Name, out ClrLirValueType? known) ||
+            definition.IsPublic != known.IsPublic ||
             definition.ImplementsMirValue != known.ImplementsMirValue ||
             !definition.Fields.SequenceEqual(known.Fields))
             throw new InvalidOperationException($"Instruction layout does not match closed CLR value type '{definition.Name}'.");

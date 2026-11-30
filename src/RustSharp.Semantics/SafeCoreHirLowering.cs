@@ -389,10 +389,12 @@ public static class SafeCoreHirLowering
             finally { Exit(); }
         }
 
-        private int LowerFunction(SafeCoreFunctionSyntax syntax, bool inherent = false)
+        private int LowerFunction(SafeCoreFunctionSyntax syntax, bool inherent = false, SafeCoreReceiverSyntax? receiver = null)
         {
             SafeCoreHirNodeModifiers functionFlags = VisibilityFlag(syntax.IsPublic);
             if (inherent) functionFlags |= SafeCoreHirNodeModifiers.InherentAssociatedFunction;
+            if (receiver is not null) functionFlags |= receiver.IsByReference
+                ? SafeCoreHirNodeModifiers.InherentSharedReceiver : SafeCoreHirNodeModifiers.InherentValueReceiver;
             if (syntax.IsConst)
             {
                 functionFlags |= SafeCoreHirNodeModifiers.ConstFunction;
@@ -461,10 +463,13 @@ public static class SafeCoreHirLowering
                 LowerAttributes(syntax.InnerAttributes, node);
                 if (inherent)
                 {
-                    foreach (SafeCoreFunctionSyntax method in methods!)
+                    for (int index = 0; index < methods!.Count; index++)
                     {
+                        SafeCoreFunctionSyntax method = methods[index];
                         if (!Step(method.Span)) return node.Id;
-                        AddChild(node, LowerFunction(method, inherent: true));
+                        var original = (SafeCoreAssociatedFunctionSyntax)syntax.Items[index];
+                        AddChild(node, LowerFunction(method, inherent: true,
+                            receiver: original.Parameters.Count != 0 ? original.Parameters[0].Receiver : null));
                     }
                     return node.Id;
                 }
@@ -1202,6 +1207,8 @@ public static class SafeCoreHirLowering
                 SafeCoreHirNodeKind.ContinueExpression, result.Span, result.Label),
             SafeCoreReturnExpressionSyntax result => LowerControlExpression(
                 SafeCoreHirNodeKind.ReturnExpression, result.Span, null, result.Value),
+            SafeCoreTryExpressionSyntax attempt when _options.NameResolution.EnableInherentAssociatedFunctions =>
+                LowerControlExpression(SafeCoreHirNodeKind.TryExpression, attempt.Span, null, attempt.Operand),
             SafeCoreClosureExpressionSyntax closure => LowerClosure(closure),
             SafeCoreMatchExpressionSyntax match => LowerMatch(match),
             SafeCoreConstBlockExpressionSyntax block => LowerConstBlock(block),
@@ -1275,10 +1282,16 @@ public static class SafeCoreHirLowering
         private int LowerMember(SafeCoreMemberExpressionSyntax syntax)
         {
             if (!TryCreateNode(SafeCoreHirNodeKind.MemberExpression, syntax.Span, out NodeBuilder? node,
-                _options.NameResolution.EnableGenericExtensions ? CanonicalGenericField(syntax.Member) : syntax.Member)) return -1;
+                _options.NameResolution.EnableGenericExtensions ? CanonicalGenericField(syntax.Member) : syntax.Member,
+                flags: syntax.HasGenericArguments ? SafeCoreHirNodeModifiers.HasGenericArguments : SafeCoreHirNodeModifiers.None)) return -1;
             try
             {
                 AddChild(node, LowerExpression(syntax.Target));
+                foreach (SafeCoreGenericArgumentSyntax argument in syntax.GenericArguments)
+                {
+                    if (!Step(argument.Span)) break;
+                    AddChild(node, LowerType(((SafeCoreTypeArgumentSyntax)argument).Type, requireBinding: true));
+                }
                 return node.Id;
             }
             finally { Exit(); }

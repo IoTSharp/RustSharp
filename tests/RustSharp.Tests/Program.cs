@@ -73,7 +73,7 @@ internal static class Program
             .. P2CoreComparisonHashTests.All, .. P2CoreIteratorTests.All, .. P2CoreConsumerTests.All];
         tests = [.. tests, .. P2CoreFormattingIntegrationTests.All, .. P2CoreComparisonIteratorExtensionTests.All];
         tests = [.. tests, .. P2CoreGenericEnumTests.All, .. P2CoreGenericOptionResultTests.All];
-        tests = [.. tests, .. P2CoreSourceConsumerTests.All];
+        tests = [.. tests, .. P2CoreSourceConsumerTests.All, .. P2CoreEnumMethodAndTryTests.All];
         tests = [.. tests, .. P2ToolingContractTests.All];
         tests = [.. tests, .. P2DocumentationTests.All];
         tests = [.. tests, .. P2FormatterTests.All];

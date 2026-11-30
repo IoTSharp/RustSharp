@@ -7,3 +7,11 @@ pub fn write(value: i32) {
 pub fn write_debug(value: bool) {
     println!("{:?}", value);
 }
+
+pub fn write_u32(value: u32) {
+    println!("{}", value);
+}
+
+pub fn write_usize(value: usize) {
+    println!("{}", value);
+}

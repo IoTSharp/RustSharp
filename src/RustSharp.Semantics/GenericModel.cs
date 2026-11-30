@@ -10,6 +10,9 @@ public enum RustTypeKind
     Text,
     Parameter,
     Named,
+    U32,
+    U64,
+    Usize,
 }
 
 public sealed class RustType : IEquatable<RustType>
@@ -28,6 +31,9 @@ public sealed class RustType : IEquatable<RustType>
     public static RustType Unit { get; } = new(RustTypeKind.Unit, "()", []);
     public static RustType Bool { get; } = new(RustTypeKind.Bool, "bool", []);
     public static RustType I32 { get; } = new(RustTypeKind.I32, "i32", []);
+    public static RustType U32 { get; } = new(RustTypeKind.U32, "u32", []);
+    public static RustType U64 { get; } = new(RustTypeKind.U64, "u64", []);
+    public static RustType Usize { get; } = new(RustTypeKind.Usize, "usize", []);
     public static RustType Text { get; } = new(RustTypeKind.Text, "str", []);
 
     public static RustType Parameter(string name)

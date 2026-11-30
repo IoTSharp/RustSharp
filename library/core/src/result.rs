@@ -12,15 +12,22 @@ impl<T, E> Result<T, E> {
         Result::Err(error)
     }
 
-    pub fn is_ok(value: Result<T, E>) -> bool {
-        match value {
+    pub fn is_ok(&self) -> bool {
+        match self {
             Result::Ok(_) => true,
             Result::Err(_) => false,
         }
     }
 
-    pub fn unwrap_or(value: Result<T, E>, fallback: T) -> T {
-        match value {
+    pub fn map<U>(self, mapper: fn(T) -> U) -> Result<U, E> {
+        match self {
+            Result::Ok(item) => Result::Ok(mapper(item)),
+            Result::Err(error) => Result::Err(error),
+        }
+    }
+
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
             Result::Ok(item) => item,
             Result::Err(_) => fallback,
         }
@@ -36,7 +43,7 @@ pub fn err<T, E>(error: E) -> Result<T, E> {
 }
 
 pub fn is_ok<T, E>(value: Result<T, E>) -> bool {
-    Result::is_ok(value)
+    value.is_ok()
 }
 
 pub fn unwrap_or<T, E>(value: Result<T, E>, fallback: T) -> T {

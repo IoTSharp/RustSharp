@@ -94,6 +94,8 @@ public static class ClrLirEmitter
 
         var labels = new Dictionary<string, LabelHandle>(StringComparer.Ordinal);
         (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantFormat = null;
+        (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantU32Format = null;
+        (MemberReferenceHandle Culture, MemberReferenceHandle Convert)? invariantU64Format = null;
         foreach (ClrLirBlock block in method.Blocks)
         {
             labels.Add(block.Label, encoder.DefineLabel());
@@ -152,6 +154,12 @@ public static class ClrLirEmitter
                     case ClrLirLoadInt32 loadInt32:
                         encoder.LoadConstantI4(loadInt32.Value);
                         break;
+                    case ClrLirLoadUInt32 loadUInt32:
+                        encoder.LoadConstantI4(unchecked((int)loadUInt32.Value));
+                        break;
+                    case ClrLirLoadUInt64 loadUInt64:
+                        encoder.LoadConstantI8(unchecked((long)loadUInt64.Value));
+                        break;
                     case ClrLirLeave leave:
                         encoder.Branch(ILOpCode.Leave, labels[leave.Target]);
                         break;
@@ -208,22 +216,43 @@ public static class ClrLirEmitter
                         encoder.Token(fieldHandle);
                         break;
                     case ClrLirFormatInt32:
-                        invariantFormat ??= AddInvariantFormatReferences(metadata);
+                        invariantFormat ??= AddInvariantFormatReferences(metadata, ClrLirTypeKind.I32);
                         encoder.Call(invariantFormat.Value.Culture);
                         encoder.Call(invariantFormat.Value.Convert);
                         break;
+                    case ClrLirFormatUnsigned unsigned:
+                        var format = unsigned.Type.Kind == ClrLirTypeKind.U32
+                            ? invariantU32Format ??= AddInvariantFormatReferences(metadata, ClrLirTypeKind.U32)
+                            : invariantU64Format ??= AddInvariantFormatReferences(metadata, ClrLirTypeKind.U64);
+                        encoder.Call(format.Culture);
+                        encoder.Call(format.Convert);
+                        break;
+                    case ClrLirIntegerCast cast:
+                        if (cast.Source != cast.Target)
+                            encoder.OpCode(cast.Target.Kind switch
+                            {
+                                ClrLirTypeKind.I32 => ILOpCode.Conv_i4,
+                                ClrLirTypeKind.U32 => ILOpCode.Conv_u4,
+                                ClrLirTypeKind.U64 when cast.Source == ClrLirType.I32 => ILOpCode.Conv_i8,
+                                ClrLirTypeKind.U64 => ILOpCode.Conv_u8,
+                                _ => throw new InvalidOperationException("Invalid integer cast."),
+                            });
+                        break;
                     case ClrLirBinary binary:
+                        bool isUnsigned = binary.OperandType.Kind is ClrLirTypeKind.U32 or ClrLirTypeKind.U64;
                         encoder.OpCode(binary.Operator switch
                         {
-                            ClrLirBinaryOperator.AddChecked => ILOpCode.Add_ovf,
-                            ClrLirBinaryOperator.SubtractChecked => ILOpCode.Sub_ovf,
-                            ClrLirBinaryOperator.MultiplyChecked => ILOpCode.Mul_ovf,
+                            ClrLirBinaryOperator.AddChecked => isUnsigned ? ILOpCode.Add_ovf_un : ILOpCode.Add_ovf,
+                            ClrLirBinaryOperator.SubtractChecked => isUnsigned ? ILOpCode.Sub_ovf_un : ILOpCode.Sub_ovf,
+                            ClrLirBinaryOperator.MultiplyChecked => isUnsigned ? ILOpCode.Mul_ovf_un : ILOpCode.Mul_ovf,
                             ClrLirBinaryOperator.Equal => ILOpCode.Ceq,
-                            ClrLirBinaryOperator.LessThan => ILOpCode.Clt,
-                            ClrLirBinaryOperator.GreaterThan => ILOpCode.Cgt,
+                            ClrLirBinaryOperator.LessThan => isUnsigned ? ILOpCode.Clt_un : ILOpCode.Clt,
+                            ClrLirBinaryOperator.GreaterThan => isUnsigned ? ILOpCode.Cgt_un : ILOpCode.Cgt,
                             ClrLirBinaryOperator.ExclusiveOr => ILOpCode.Xor,
                             ClrLirBinaryOperator.And => ILOpCode.And,
                             ClrLirBinaryOperator.Or => ILOpCode.Or,
+                            ClrLirBinaryOperator.Divide => isUnsigned ? ILOpCode.Div_un : ILOpCode.Div,
+                            ClrLirBinaryOperator.Remainder => isUnsigned ? ILOpCode.Rem_un : ILOpCode.Rem,
                             _ => throw new InvalidOperationException("Invalid binary operator."),
                         });
                         break;
@@ -265,6 +294,8 @@ public static class ClrLirEmitter
             encoder.OpCode(type.Kind switch
             {
                 ClrLirTypeKind.I32 => store ? ILOpCode.Stind_i4 : ILOpCode.Ldind_i4,
+                ClrLirTypeKind.U32 => store ? ILOpCode.Stind_i4 : ILOpCode.Ldind_u4,
+                ClrLirTypeKind.U64 => store ? ILOpCode.Stind_i8 : ILOpCode.Ldind_i8,
                 ClrLirTypeKind.Bool => store ? ILOpCode.Stind_i1 : ILOpCode.Ldind_u1,
                 ClrLirTypeKind.Any or ClrLirTypeKind.Text => store ? ILOpCode.Stind_ref : ILOpCode.Ldind_ref,
                 _ => throw new InvalidOperationException("Invalid indirect CLR type."),
@@ -285,7 +316,7 @@ public static class ClrLirEmitter
             }
             EntityHandle handle = type.Kind == ClrLirTypeKind.Value
                 ? valueTypeResolver?.Invoke(type) ?? throw new InvalidOperationException("Boxing requires a value type resolver.")
-                : PrimitiveTypeHandle(metadata, type == ClrLirType.Bool ? "Boolean" : "Int32");
+                : PrimitiveTypeHandle(metadata, type.Kind);
             encoder.OpCode(unbox ? ILOpCode.Unbox_any : ILOpCode.Box);
             encoder.Token(handle);
         }
@@ -541,6 +572,16 @@ public static class ClrLirEmitter
         return metadata.AddMemberReference(exception, metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(signature));
     }
 
+    internal static TypeReferenceHandle PrimitiveTypeHandle(MetadataBuilder metadata, ClrLirTypeKind kind) =>
+        PrimitiveTypeHandle(metadata, kind switch
+        {
+            ClrLirTypeKind.I32 => "Int32",
+            ClrLirTypeKind.U32 => "UInt32",
+            ClrLirTypeKind.U64 => "UInt64",
+            ClrLirTypeKind.Bool => "Boolean",
+            _ => throw new InvalidOperationException("Invalid primitive value type."),
+        });
+
     internal static TypeReferenceHandle PrimitiveTypeHandle(MetadataBuilder metadata, string name)
     {
         AssemblyReferenceHandle runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
@@ -560,7 +601,8 @@ public static class ClrLirEmitter
         return metadata.AddMemberReference(type, metadata.GetOrAddString("GetTypeFromHandle"), metadata.GetOrAddBlob(signature));
     }
 
-    private static (MemberReferenceHandle Culture, MemberReferenceHandle Convert) AddInvariantFormatReferences(MetadataBuilder metadata)
+    private static (MemberReferenceHandle Culture, MemberReferenceHandle Convert) AddInvariantFormatReferences(
+        MetadataBuilder metadata, ClrLirTypeKind kind)
     {
         AssemblyReferenceHandle runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
             new Version(10, 0, 0, 0), default,
@@ -575,7 +617,14 @@ public static class ClrLirEmitter
         new BlobEncoder(convertSignature).MethodSignature().Parameters(2,
             result => result.Type().String(), parameters =>
             {
-                parameters.AddParameter().Type().Int32();
+                SignatureTypeEncoder integer = parameters.AddParameter().Type();
+                switch (kind)
+                {
+                    case ClrLirTypeKind.I32: integer.Int32(); break;
+                    case ClrLirTypeKind.U32: integer.UInt32(); break;
+                    case ClrLirTypeKind.U64: integer.UInt64(); break;
+                    default: throw new InvalidOperationException("Invalid invariant integer format.");
+                }
                 parameters.AddParameter().Type().Type(provider, isValueType: false);
             });
         return (

@@ -13,6 +13,7 @@ internal static class P2CoreSourceConsumerTests
     public static IReadOnlyList<TestCase> All { get; } =
     [
         new("core-v1 generated package test executes the emitted PE", RunsCorePackageAsync),
+        new("core-v1 generated public exports respect module and item visibility", PublicExportVisibilityAsync),
         new("core-v1 generated invalid consumers preserve source diagnostics", RejectsInvalidConsumersAsync),
         new("core-v1 generated package test rejects a changed stdout expectation", RejectsChangedExpectationAsync),
     ];
@@ -29,7 +30,8 @@ internal static class P2CoreSourceConsumerTests
         string expected = Normalize(await File.ReadAllTextAsync(expectedPath, token).ConfigureAwait(false));
         string assembly = Path.Combine(output, "core.dll");
         AssertEx.True(File.Exists(assembly), "The declared test target must emit a core.dll PE.");
-        AssertCoreLinkage(assembly, token);
+        using JsonDocument metadata = ReadGenericMetadata(assembly);
+        AssertCoreLinkage(metadata.RootElement, token);
         BoundedProcessResult run = await RunDotnetAsync([assembly], output, token).ConfigureAwait(false);
         AssertEx.True(run.Succeeded, run.StandardError);
         AssertEx.Equal(expected, Normalize(run.StandardOutput));
@@ -37,7 +39,7 @@ internal static class P2CoreSourceConsumerTests
             await VerifyOriginalPeAsync(assembly, verifier, output, token).ConfigureAwait(false);
     });
 
-    private static void AssertCoreLinkage(string assembly, CancellationToken token)
+    private static JsonDocument ReadGenericMetadata(string assembly)
     {
         using FileStream stream = File.OpenRead(assembly);
         using var pe = new PEReader(stream);
@@ -53,8 +55,11 @@ internal static class P2CoreSourceConsumerTests
         int length = reader.ReadInt32();
         AssertEx.True(length is > 0 and <= SafeCoreGenericMetadata.MaximumBytes && length <= reader.RemainingBytes,
             "The source-linked core inventory exceeded its resource bound.");
-        using JsonDocument json = JsonDocument.Parse(reader.ReadBytes(length));
-        JsonElement root = json.RootElement;
+        return JsonDocument.Parse(reader.ReadBytes(length));
+    }
+
+    private static void AssertCoreLinkage(JsonElement root, CancellationToken token)
+    {
         AssertEx.Equal("source-linked-crates", root.GetProperty("linkage").GetString()!);
         JsonElement crates = root.GetProperty("crates");
         AssertEx.Equal(2, crates.GetArrayLength());
@@ -63,6 +68,26 @@ internal static class P2CoreSourceConsumerTests
         JsonElement library = crates.EnumerateArray().Single(crate => crate.GetProperty("scope").GetString() == scope);
         AssertEx.True(scope != "crate" && library.GetProperty("identity").GetString()!.StartsWith("core@", StringComparison.Ordinal),
             "The Cargo test must consume its distinct core library crate.");
+
+        AssertExports(root, scope,
+        [
+            "cmp:Module", "cmp::Ordering:Enum", "cmp::Ordering::Less:EnumVariant", "cmp::Ordering::Equal:EnumVariant",
+            "cmp::Ordering::Greater:EnumVariant", "cmp::eq_i32:Function", "cmp::cmp_i32:Function", "cmp::cmp_bool:Function",
+            "cmp::cmp_u32:Function", "cmp::cmp_usize:Function",
+            "fmt:Module", "fmt::write:Function", "fmt::write_debug:Function", "fmt::write_u32:Function", "fmt::write_usize:Function",
+            "hash:Module", "hash::DefaultHasher:Struct", "hash::new:Function", "hash::finish:Function",
+            "hash::write_bool:Function", "hash::write_i32:Function", "hash::write_u32:Function", "hash::write_usize:Function",
+            "iter:Module", "iter::Iterator:Trait", "iter::IntoIterator:Trait", "iter::Once:Struct", "iter::Map:Struct",
+            "iter::empty:Function", "iter::once:Function", "iter::next:Function", "iter::into_iter:Function", "iter::map:Function", "iter::next_map:Function",
+            "option:Module", "option::Option:Enum", "option::Option::None:EnumVariant", "option::Option::Some:EnumVariant",
+            "option::Option::none:Function", "option::Option::some:Function", "option::Option::is_some:Function",
+            "option::Option::map:Function", "option::Option::unwrap_or:Function",
+            "option::none:Function", "option::some:Function", "option::is_some:Function", "option::unwrap_or:Function",
+            "result:Module", "result::Result:Enum", "result::Result::Ok:EnumVariant", "result::Result::Err:EnumVariant",
+            "result::Result::ok:Function", "result::Result::err:Function", "result::Result::is_ok:Function",
+            "result::Result::map:Function", "result::Result::unwrap_or:Function",
+            "result::ok:Function", "result::err:Function", "result::is_ok:Function", "result::unwrap_or:Function",
+        ]);
 
         JsonElement nominalTypes = root.GetProperty("nominalTypes");
         AssertEx.True(nominalTypes.GetArrayLength() <= 128, "The linked nominal inventory exceeded its bound.");
@@ -82,6 +107,67 @@ internal static class P2CoreSourceConsumerTests
             token.ThrowIfCancellationRequested();
             AssertEx.True(instanceIds.Contains(scope + "::" + symbol), $"The generated PE did not reach core::{symbol}.");
         }
+    }
+
+    private static Task PublicExportVisibilityAsync() => WithWorkspaceAsync((directory, token) =>
+    {
+        string source = Path.Combine(directory, "main.rs");
+        string output = Path.Combine(directory, "visibility.dll");
+        File.WriteAllText(source, """
+            mod private {
+                pub fn hidden() -> i32 { 0 }
+                pub fn renamed() -> i32 { 1 }
+            }
+            pub use private::renamed as exposed;
+            pub mod public {
+                pub struct Visible { pub field: i32, internal: i32 }
+                pub enum State {
+                    Ready,
+                    Done,
+                }
+                impl State {
+                    pub fn open() -> State { State::Ready }
+                    fn closed() -> State { State::Done }
+                }
+                pub(crate) fn restricted() -> i32 { 0 }
+                pub fn callable() -> i32 { 1 }
+            }
+            fn main() { println!("{}", exposed()); }
+            """);
+        CompilationResult result = CompilerDriver.CompileFile(source, output,
+            profile: CompilationProfile.SafeCoreGenericsCore, cancellationToken: token);
+        AssertEx.True(result.Success, string.Join("; ", result.Diagnostics));
+        using JsonDocument metadata = ReadGenericMetadata(output);
+        string[] expected =
+        [
+            "exposed:Import",
+            "public:Module",
+            "public::State:Enum",
+            "public::State::Done:EnumVariant",
+            "public::State::Ready:EnumVariant",
+            "public::State::open:Function",
+            "public::Visible:Struct",
+            "public::Visible::field:Field",
+            "public::callable:Function",
+        ];
+        AssertExports(metadata.RootElement, "crate", expected);
+        JsonElement exposed = metadata.RootElement.GetProperty("publicExports").EnumerateArray()
+            .Single(item => item.GetProperty("path").GetString() == "exposed");
+        AssertEx.Equal("crate::private::renamed", exposed.GetProperty("target").GetString()!);
+        return Task.CompletedTask;
+    });
+
+    private static void AssertExports(JsonElement root, string scope, string[] expected)
+    {
+        JsonElement exports = root.GetProperty("publicExports");
+        AssertEx.True(exports.GetArrayLength() <= 128, "The generated consumer export inventory exceeded its bound.");
+        string[] actual = exports.EnumerateArray().Where(item => item.GetProperty("crate").GetString() == scope)
+            .Select(item => item.GetProperty("path").GetString() + ":" + item.GetProperty("kind").GetString())
+            .OrderBy(static path => path, StringComparer.Ordinal).ToArray();
+        AssertEx.True(expected.OrderBy(static path => path, StringComparer.Ordinal).SequenceEqual(actual, StringComparer.Ordinal),
+            "Missing exports: " + string.Join(", ", expected.Except(actual, StringComparer.Ordinal)) +
+            ". Unexpected exports: " + string.Join(", ", actual.Except(expected, StringComparer.Ordinal)) +
+            $". Counts: expected {expected.Length}, actual {actual.Length}.");
     }
 
     private static async Task VerifyOriginalPeAsync(string assembly, string verifier, string directory, CancellationToken token)
@@ -151,6 +237,36 @@ internal static class P2CoreSourceConsumerTests
                 println!("{}", selected);
             }
             """, SafeCoreGenericDiagnosticCodes.BodyMismatch);
+        Reject("""
+            fn main() { let overflow: i32 = 2147483648; }
+            """, SafeCoreGenericDiagnosticCodes.BodyMismatch);
+        Reject("""
+            fn main() { let invalid: bool = 1u32 as bool; }
+            """, "RSCORE1001");
+        Reject("""
+            fn main() { println!("{:x}", 42); }
+            """, "RSCORE1004");
+        Reject("""
+            use core::option::Option;
+            fn main() { println!("{}", Option::Some(42)); }
+            """, "RSCORE1003");
+        Reject("""
+            use core::cmp;
+            fn main() { cmp::cmp_u32(1u32, 2usize); }
+            """, SafeCoreGenericDiagnosticCodes.InvalidCall);
+        Reject("""
+            use core::hash;
+            fn main() { hash::write_i32(hash::new(), true); }
+            """, SafeCoreGenericDiagnosticCodes.InvalidCall);
+        Reject("""
+            use core::iter;
+            fn bool_only(item: bool) -> bool { item }
+            fn main() { iter::map(iter::once(7), bool_only); }
+            """, SafeCoreGenericDiagnosticCodes.InvalidCall);
+        Reject("""
+            use core::iter;
+            fn main() { iter::into_iter(7); }
+            """, SafeCoreGenericDiagnosticCodes.Trait);
         return Task.CompletedTask;
 
         void Reject(string source, string expectedCode)
@@ -214,7 +330,7 @@ internal static class P2CoreSourceConsumerTests
         return result;
     }
 
-    private static async Task WithWorkspaceAsync(Func<string, CancellationToken, Task> action)
+    internal static async Task WithWorkspaceAsync(Func<string, CancellationToken, Task> action)
     {
         string parent = Path.Combine(RepositoryRoot, "artifacts", "tests");
         const string prefix = "p2-core-source-";
@@ -237,7 +353,7 @@ internal static class P2CoreSourceConsumerTests
 
     private static string Normalize(string value) => value.Replace("\r\n", "\n", StringComparison.Ordinal);
     private static string RepositoryRoot => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-    private static string CoreManifest => Path.Combine(RepositoryRoot, "library", "core", "Cargo.toml");
+    internal static string CoreManifest => Path.Combine(RepositoryRoot, "library", "core", "Cargo.toml");
     private static string CliPath
     {
         get

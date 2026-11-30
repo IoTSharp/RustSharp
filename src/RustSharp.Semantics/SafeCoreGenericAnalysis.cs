@@ -113,10 +113,8 @@ public static partial class SafeCoreGenericAnalysis
                 MaximumNestingDepth = budget.Limits.MaximumDepth,
                 NameResolution = new()
                 {
-                    // Variant payload fields need the type-system field scopes;
-                    // keep that extension disabled for ordinary generic
-                    // functions so their established diagnostics remain stable.
-                    EnableTypeSystemExtensions = containsEnum,
+                    // Core enum payload scopes and bounded function type syntax.
+                    EnableTypeSystemExtensions = containsEnum || enableCoreEnums,
                     EnableGenericExtensions = true,
                     EnableInherentAssociatedFunctions = enableCoreEnums,
                     Crates = options?.Crates ?? [],
@@ -425,7 +423,14 @@ public static partial class SafeCoreGenericAnalysis
                     case N.TraitBound: break;
                     case N.Parameter when definition.Node.Kind == N.Function:
                         CheckPattern(Child(part, 0));
-                        parameterTypes.Add(Type(Child(part, 1), definition, 0));
+                        SafeCoreHirNode parameterType = Child(part, 1);
+                        if (parameterTypes.Count == 0 && definition.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentSharedReceiver))
+                        {
+                            RustType shared = SharedReceiverType(Type(Child(parameterType, 0), definition, 0));
+                            signatureTypes[parameterType.Id] = shared;
+                            parameterTypes.Add(shared);
+                        }
+                        else parameterTypes.Add(Type(parameterType, definition, 0));
                         break;
                     case N.Block when definition.Node.Kind == N.Function:
                         definition.Body = part; break;
@@ -544,6 +549,9 @@ public static partial class SafeCoreGenericAnalysis
             switch (node.Kind)
             {
                 case N.UnitType: type = RustType.Unit; break;
+                case N.FunctionType when enableCoreEnums:
+                    type = FunctionValueType(node, owner, depth);
+                    break;
                 case N.TupleType:
                     budget.Count(node.ChildIds.Count);
                     if (node.ChildIds.Count > 16) Unsupported(node);
@@ -583,6 +591,9 @@ public static partial class SafeCoreGenericAnalysis
                         {
                             "i32" => RustType.I32,
                             "bool" => RustType.Bool,
+                            "u32" when enableCoreEnums => RustType.U32,
+                            "u64" when enableCoreEnums => RustType.U64,
+                            "usize" when enableCoreEnums => RustType.Usize,
                             _ => UnsupportedType(node),
                         };
                     }
@@ -620,6 +631,8 @@ public static partial class SafeCoreGenericAnalysis
             void Visit(RustType type, int nesting)
             {
                 budget.Step(nesting);
+                // A callable's signature does not contribute to its fixed-size representation.
+                if (IsFunctionValue(type)) return;
                 if (definitions.TryGetValue(type.Name, out Declaration? target) &&
                     target.Node.Kind is N.Struct or N.Enum)
                     CheckLayout(target, active, nesting + 1);

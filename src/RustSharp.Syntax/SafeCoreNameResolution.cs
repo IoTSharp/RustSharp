@@ -883,16 +883,36 @@ public static class SafeCoreNameResolution
             foreach (SafeCoreAssociatedItemSyntax item in implementation.Items)
             {
                 if (!Step(item.Span)) return;
-                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null, GenericParameters.Count: 0,
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null,
                         WhereClause: null, IsConst: false } function ||
-                    function.Parameters.Any(static parameter => parameter.Receiver is not null))
+                    function.GenericParameters.Any(static parameter => parameter is not
+                        { Kind: SafeCoreGenericParameterKind.Type, Bounds.Count: 0, Constraints.Count: 0, DefaultType: null, Attributes.Count: 0 }) ||
+                    function.Parameters.Count != 0 && function.Parameters[0].Receiver is { } receiver &&
+                    (receiver.ExplicitType is not null || receiver.IsByReference &&
+                        (receiver.IsMutable || receiver.Lifetime is not null || function.Parameters.Count != 1)))
                 {
                     RejectNewSyntax(item.Span);
                     return;
                 }
                 RejectUnsupportedAttributes(function.Attributes, function.Span);
-                var source = new SafeCoreFunctionSyntax(function.Name, implementation.GenericParameters,
-                    function.Parameters, function.ReturnType, function.Body,
+                IReadOnlyList<SafeCoreParameterSyntax> parameters = function.Parameters;
+                if (parameters.Count != 0 && parameters[0] is { Receiver: { } selfReceiver } first)
+                {
+                    // Each method resolves these generic arguments in its own lexical scope.
+                    TextSpan receiverSpan = first.Pattern.Span;
+                    SafeCorePathSegmentSyntax owner = target with
+                    {
+                        Span = receiverSpan,
+                        GenericArguments = [.. target.GenericArguments.Select(argument => argument with { Span = receiverSpan })],
+                        Arguments = [],
+                    };
+                    SafeCoreTypeSyntax type = self with { Segments = [owner], Span = receiverSpan };
+                    if (selfReceiver.IsByReference)
+                        type = new SafeCoreReferenceTypeSyntax(null, false, type, selfReceiver.Span);
+                    parameters = [first with { Type = type, Receiver = null }, .. parameters.Skip(1)];
+                }
+                var source = new SafeCoreFunctionSyntax(function.Name, [.. implementation.GenericParameters, .. function.GenericParameters],
+                    parameters, function.ReturnType, function.Body,
                     function.Visibility.Kind == SafeCoreVisibilityKind.Public, function.Attributes, function.Span)
                 {
                     Visibility = function.Visibility,
@@ -1434,6 +1454,9 @@ public static class SafeCoreNameResolution
                         break;
                     case SafeCoreMemberExpressionSyntax member when _options.EnableTypeSystemExtensions || _options.EnableGenericExtensions:
                         CollectNestedExpressionScopes(member.Target, parent, depth + 1);
+                        break;
+                    case SafeCoreTryExpressionSyntax attempt when _options.EnableInherentAssociatedFunctions:
+                        CollectNestedExpressionScopes(attempt.Operand, parent, depth + 1);
                         break;
                     case SafeCoreCastExpressionSyntax cast when _options.EnableTypeSystemExtensions:
                         CollectNestedExpressionScopes(cast.Expression, parent, depth + 1);
@@ -2619,7 +2642,12 @@ public static class SafeCoreNameResolution
                         ResolveExpression(binary.Right, scope, depth + 1);
                         break;
                     case SafeCoreCallExpressionSyntax call:
-                        ResolveExpression(call.Callee, scope, depth + 1);
+                        if (_options.EnableInherentAssociatedFunctions && call.Callee is SafeCoreMemberExpressionSyntax memberCall)
+                        {
+                            ResolveExpression(memberCall.Target, scope, depth + 1);
+                            ResolveExpressionTypeArguments(memberCall.GenericArguments, scope, depth, memberCall.Span);
+                        }
+                        else ResolveExpression(call.Callee, scope, depth + 1);
                         for (var index = 0; index < call.Arguments.Count; index++)
                         {
                             ResolveExpression(call.Arguments[index], scope, depth + 1);
@@ -2694,6 +2722,9 @@ public static class SafeCoreNameResolution
                     case SafeCoreMemberExpressionSyntax member when _options.EnableTypeSystemExtensions || _options.EnableGenericExtensions:
                         if (member.HasGenericArguments || member.GenericArguments.Count > 0) RejectNewSyntax(member.Span);
                         ResolveExpression(member.Target, scope, depth + 1);
+                        break;
+                    case SafeCoreTryExpressionSyntax attempt when _options.EnableInherentAssociatedFunctions:
+                        ResolveExpression(attempt.Operand, scope, depth + 1);
                         break;
                     case SafeCoreCastExpressionSyntax cast when _options.EnableTypeSystemExtensions:
                         ResolveExpression(cast.Expression, scope, depth + 1);
@@ -2792,12 +2823,23 @@ public static class SafeCoreNameResolution
                     }
                     if (!isEnumOwner) RejectNewSyntax(segment.Span);
                 }
-                foreach (SafeCoreGenericArgumentSyntax argument in segment.GenericArguments)
-                {
-                    if (!Step(argument.Span)) return;
-                    if (argument is SafeCoreTypeArgumentSyntax type) ResolveType(type.Type, scope, depth + 1);
-                    else RejectNewSyntax(argument.Span);
-                }
+                ResolveExpressionTypeArguments(segment.GenericArguments, scope, depth, segment.Span);
+            }
+        }
+
+        private void ResolveExpressionTypeArguments(IReadOnlyList<SafeCoreGenericArgumentSyntax> arguments,
+            ScopeBuilder scope, int depth, TextSpan span)
+        {
+            if (arguments.Count > _options.MaximumPathSegments)
+            {
+                StopLimit(span);
+                return;
+            }
+            foreach (SafeCoreGenericArgumentSyntax argument in arguments)
+            {
+                if (!Step(argument.Span)) return;
+                if (argument is SafeCoreTypeArgumentSyntax type) ResolveType(type.Type, scope, depth + 1);
+                else RejectNewSyntax(argument.Span);
             }
         }
 
