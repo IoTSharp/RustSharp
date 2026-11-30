@@ -577,7 +577,7 @@ internal static class FormatterAstFingerprint
             switch (x)
             {
                 case SafeCorePrintExpressionSyntax p:
-                    Line("print", p.Span);
+                    Line(p.ReturnsText ? "format" : "print", p.Span);
                     Children(() =>
                     {
                         foreach (var a in p.Arguments)

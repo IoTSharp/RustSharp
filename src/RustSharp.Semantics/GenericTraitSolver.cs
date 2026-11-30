@@ -71,9 +71,11 @@ public sealed class GenericTraitSolver(ImmutableArray<GenericTraitImplementation
 
 internal sealed class GenericTraitSession
 {
+    internal sealed record Selection(string ImplementationId, ImmutableDictionary<string, RustType> Bindings);
+
     private readonly GenericBudget budget;
     private readonly ImmutableArray<GenericTraitImplementation> implementations;
-    private readonly Dictionary<string, string> resolved = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Selection> resolved = new(StringComparer.Ordinal);
     private readonly HashSet<string> active = new(StringComparer.Ordinal);
     private readonly SortedSet<string> selected = new(StringComparer.Ordinal);
 
@@ -178,12 +180,14 @@ internal sealed class GenericTraitSession
         }
     }
 
-    public string Resolve(GenericTraitObligation obligation, int depth)
+    public string Resolve(GenericTraitObligation obligation, int depth) => SelectImplementation(obligation, depth).ImplementationId;
+
+    internal Selection SelectImplementation(GenericTraitObligation obligation, int depth)
     {
         budget.Step(depth);
         ValidateObligation(obligation, null);
         string key = obligation.Trait.Length + ":" + obligation.Trait + GenericTypes.Key(obligation.Target, budget, requireClosed: true);
-        if (resolved.TryGetValue(key, out string? cached)) return cached;
+        if (resolved.TryGetValue(key, out Selection? cached)) return cached;
         budget.Count(active.Count + 1);
         if (!active.Add(key))
         {
@@ -206,9 +210,10 @@ internal sealed class GenericTraitSession
                 }
 
                 budget.Count(resolved.Count + 1);
-                resolved.Add(key, implementation.Id);
+                var selection = new Selection(implementation.Id, bindings.ToImmutableDictionary(StringComparer.Ordinal));
+                resolved.Add(key, selection);
                 selected.Add(implementation.Id);
-                return implementation.Id;
+                return selection;
             }
 
             throw new GenericFailure(GenericAnalysisStatus.MissingImplementation,

@@ -86,6 +86,7 @@ public static partial class SafeCoreGenericAnalysis
 {
     public const string Profile = "safe-core-generics-v1";
     public const string CoreProfile = "safe-core-generics-core-v1";
+    public const int CoreFormattingMaximumUtf8Bytes = 1_048_576;
 
     public static SafeCoreGenericAnalysisResult Check(SafeCoreSyntaxResult syntax,
         SafeCoreGenericAnalysisOptions? options = null, CancellationToken cancellationToken = default)
@@ -113,12 +114,11 @@ public static partial class SafeCoreGenericAnalysis
                 MaximumNestingDepth = budget.Limits.MaximumDepth,
                 NameResolution = new()
                 {
-                    // Variant payload fields need the type-system field scopes;
-                    // keep that extension disabled for ordinary generic
-                    // functions so their established diagnostics remain stable.
-                    EnableTypeSystemExtensions = containsEnum,
+                    // Core enum payload scopes and bounded function type syntax.
+                    EnableTypeSystemExtensions = containsEnum || enableCoreEnums,
                     EnableGenericExtensions = true,
                     EnableInherentAssociatedFunctions = enableCoreEnums,
+                    EnableCoreFormatting = enableCoreEnums,
                     Crates = options?.Crates ?? [],
                     CancellationToken = cancellationToken,
                     Timeout = budget.RemainingTime,
@@ -235,6 +235,8 @@ public static partial class SafeCoreGenericAnalysis
             public List<RustType> Fields { get; } = [];
             public List<SafeCoreGenericFieldDefinition> FieldDefinitions { get; } = [];
             public List<SafeCoreGenericEnumVariantDefinition> VariantDefinitions { get; } = [];
+            public Dictionary<string, TraitMethod> TraitMethods { get; } = new(StringComparer.Ordinal);
+            public List<string> SuperTraits { get; } = [];
         }
 
         public SafeCoreGenericAnalysisProgram Run()
@@ -248,9 +250,11 @@ public static partial class SafeCoreGenericAnalysis
             }
             // Every declaration is known before resolving any signature or implementation.
             foreach (Declaration definition in definitions.Values) Define(definition);
+            if (enableCoreEnums) ValidateSuperTraits();
             foreach (SafeCoreHirNode implementation in implNodes) DefineImplementation(implementation);
             Step(implNodes.Count > 0 ? implNodes[0] : hir.Root!);
             traits = new GenericTraitSolver([.. implementations]).CreateSession(budget);
+            if (enableCoreEnums) NormalizeAssociatedSignatures();
             foreach (GenericTraitImplementation implementation in implementations)
             {
                 foreach (GenericTraitObligation bound in implementation.Bounds)
@@ -311,7 +315,8 @@ public static partial class SafeCoreGenericAnalysis
             }
             Step(hir.Root!);
             GenericMonomorphizationResult plan = GenericMonomorphization.Plan(
-                [.. functions.Select(static f => f.PlanDefinition)], roots.ToImmutable(), traits, budget);
+                [.. functions.Select(static f => f.PlanDefinition)], roots.ToImmutable(), traits, budget, ResolveTraitMethod,
+                hasProjections ? (type, function) => NormalizeAssociatedType(type, definitions[function].Node, 0) : null);
             if (!plan.IsSuccess)
             {
                 throw new GenericFailure(
@@ -340,9 +345,16 @@ public static partial class SafeCoreGenericAnalysis
                     calls.Add(entry.Key, new(entry.Value.FunctionId,
                         [.. entry.Value.Arguments.Select(type => Substitute(type, bindings))]));
                 }
+                foreach (var entry in planned.TraitCalls)
+                {
+                    Step(hir.GetNode(entry.Key));
+                    calls.Add(entry.Key, entry.Value);
+                }
                 specializations.Add(new(planned.Instance, definition.Declaration, bindings, planned,
                     types.ToImmutable(), calls.ToImmutable()));
             }
+            if (enableCoreEnums && specializations.Count != 0)
+                CheckOwnership(specializations, byId);
             return new(hir, functions.ToImmutable(), plan, specializations.ToImmutable())
             {
                 Profile = enableCoreEnums ? CoreProfile : Profile,
@@ -387,6 +399,8 @@ public static partial class SafeCoreGenericAnalysis
                     budget.Count(implNodes.Count + 1);
                     implNodes.Add(node);
                     itemModules.Add(node.Id, module);
+                    foreach (SafeCoreHirNode method in Parts(node).Where(static child => child.Kind == N.Function))
+                        Collect(method, depth + 1, module);
                     break;
                 default: Unsupported(node); break;
             }
@@ -409,6 +423,11 @@ public static partial class SafeCoreGenericAnalysis
         {
             Step(definition.Node);
             definition.Bounds = Bounds(definition.Node, definition);
+            if (definition.Node.Kind == N.Trait)
+            {
+                DefineTraitMethods(definition);
+                return;
+            }
             if (definition.Node.Kind == N.Enum)
             {
                 DefineEnum(definition);
@@ -425,7 +444,14 @@ public static partial class SafeCoreGenericAnalysis
                     case N.TraitBound: break;
                     case N.Parameter when definition.Node.Kind == N.Function:
                         CheckPattern(Child(part, 0));
-                        parameterTypes.Add(Type(Child(part, 1), definition, 0));
+                        SafeCoreHirNode parameterType = Child(part, 1);
+                        if (parameterTypes.Count == 0 && definition.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentSharedReceiver))
+                        {
+                            RustType shared = SharedReceiverType(Type(Child(parameterType, 0), definition, 0));
+                            signatureTypes[parameterType.Id] = shared;
+                            parameterTypes.Add(shared);
+                        }
+                        else parameterTypes.Add(Type(parameterType, definition, 0));
                         break;
                     case N.Block when definition.Node.Kind == N.Function:
                         definition.Body = part; break;
@@ -501,7 +527,14 @@ public static partial class SafeCoreGenericAnalysis
                 !definitions.TryGetValue(target.Name, out Declaration? self) || self.Node.Kind != N.Struct || CrateOf(target.Name) != crate))
                 Fail(node, SafeCoreGenericDiagnosticCodes.Trait, "A trait implementation requires a trait or nominal self type owned by its crate.");
             string id = "impl@" + node.Span.Start.ToString(CultureInfo.InvariantCulture);
-            implementations.Add(new(id, trait, target, definition.Parameters, definition.Bounds));
+            Declaration traitDefinition = definitions[trait];
+            if (definition.Parameters.Length != 0 && traitDefinition.SuperTraits.Count != 0)
+                Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Implementing a trait with supertraits requires a concrete self type.");
+            var obligations = definition.Bounds.AddRange(traitDefinition.SuperTraits.Select(parent => new GenericTraitObligation(parent, target)));
+            var traitImplementation = new GenericTraitImplementation(id, trait, target, definition.Parameters, obligations);
+            implementations.Add(traitImplementation);
+            if (enableCoreEnums) BindAssociatedTypes(node, definition, traitDefinition, traitImplementation);
+            BindTraitMethods(node, traitDefinition, traitImplementation);
         }
 
         private ImmutableArray<GenericTraitObligation> Bounds(SafeCoreHirNode node, Declaration owner)
@@ -544,12 +577,21 @@ public static partial class SafeCoreGenericAnalysis
             switch (node.Kind)
             {
                 case N.UnitType: type = RustType.Unit; break;
+                case N.FunctionType when enableCoreEnums:
+                    type = FunctionValueType(node, owner, depth);
+                    break;
+                case N.QualifiedAssociatedType when enableCoreEnums:
+                    type = ProjectionType(node, owner, depth);
+                    break;
                 case N.TupleType:
                     budget.Count(node.ChildIds.Count);
                     if (node.ChildIds.Count > 16) Unsupported(node);
                     type = node.ChildIds.Count == 1 && !node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.HasTrailingComma)
                         ? Type(Child(node, 0), owner, depth + 1)
                         : Tuple([.. Parts(node).Select(part => Type(part, owner, depth + 1))]);
+                    break;
+                case N.PathType when enableCoreEnums && owner.Node.Kind == N.Trait && node.Name == TraitSelfParameter:
+                    type = RustType.Parameter(TraitSelfParameter);
                     break;
                 case N.PathType:
                     var arguments = ImmutableArray.CreateBuilder<RustType>();
@@ -583,6 +625,10 @@ public static partial class SafeCoreGenericAnalysis
                         {
                             "i32" => RustType.I32,
                             "bool" => RustType.Bool,
+                            "u32" when enableCoreEnums => RustType.U32,
+                            "u64" when enableCoreEnums => RustType.U64,
+                            "usize" when enableCoreEnums => RustType.Usize,
+                            "String" when enableCoreEnums => RustType.OwnedText,
                             _ => UnsupportedType(node),
                         };
                     }
@@ -620,6 +666,8 @@ public static partial class SafeCoreGenericAnalysis
             void Visit(RustType type, int nesting)
             {
                 budget.Step(nesting);
+                // A callable's signature does not contribute to its fixed-size representation.
+                if (IsFunctionValue(type)) return;
                 if (definitions.TryGetValue(type.Name, out Declaration? target) &&
                     target.Node.Kind is N.Struct or N.Enum)
                     CheckLayout(target, active, nesting + 1);
@@ -654,6 +702,8 @@ public static partial class SafeCoreGenericAnalysis
         private RustType Substitute(RustType type, IReadOnlyDictionary<string, RustType> bindings)
         {
             RustType result = GenericTypes.Substitute(type, bindings, budget, 0);
+            if (associatedTypes.Count != 0 && traits is not null)
+                result = NormalizeAssociatedType(result, Current, 0);
             GenericTypes.Key(result, budget);
             return result;
         }
@@ -665,7 +715,8 @@ public static partial class SafeCoreGenericAnalysis
         private IEnumerable<SafeCoreHirNode> Parts(SafeCoreHirNode node) => node.ChildIds.Select(hir.GetNode);
         private SafeCoreHirNode Child(SafeCoreHirNode node, int index) => hir.GetNode(node.ChildIds[index]);
         private static string Key(SafeCoreSymbol symbol) => symbol.ResolvedImportTargetQualifiedName ?? symbol.QualifiedName;
-        private static bool IsType(SafeCoreHirNode node) => node.Kind is >= N.PathType and <= N.NeverType or N.FunctionType or N.InferredType;
+        private static bool IsType(SafeCoreHirNode node) => node.Kind is >= N.PathType and <= N.NeverType or
+            N.FunctionType or N.InferredType or N.QualifiedAssociatedType;
         private static RustType Tuple(RustType[] parts) => parts.Length == 0 ? RustType.Unit : RustType.Named("$tuple", parts);
         private static void Documentation(SafeCoreHirNode node)
         {

@@ -374,7 +374,7 @@ public static partial class ClrLirAssemblyEmitter
                     ClrLirField field = layout.Fields[index];
                     var signature = new BlobBuilder();
                     EncodeSignatureType(new BlobEncoder(signature).FieldSignature(), field.Type, valueHandles);
-                    FieldDefinitionHandle handle = metadata.AddFieldDefinition(FieldAttributes.Public,
+                    FieldDefinitionHandle handle = metadata.AddFieldDefinition(layout.IsPublic ? FieldAttributes.Public : FieldAttributes.Assembly,
                         metadata.GetOrAddString(field.Name), metadata.GetOrAddBlob(signature));
                     if (handle != fieldHandles[layout.Name][index]) throw new InvalidOperationException("Unstable CLR field order.");
                     nextFieldRow++;
@@ -386,14 +386,16 @@ public static partial class ClrLirAssemblyEmitter
                 constructorEncoder.OpCode(ILOpCode.Ret);
                 int bodyOffset = methodBodyStream.AddMethodBody(constructorEncoder, 2);
                 MethodDefinitionHandle constructor = metadata.AddMethodDefinition(
-                    MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                    (layout.IsPublic ? MethodAttributes.Public : MethodAttributes.Assembly) |
+                    MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
                     MethodImplAttributes.IL | MethodImplAttributes.Managed,
                     metadata.GetOrAddString(".ctor"),
                     CreateMethodSignature(metadata, ClrLirType.Void, [.. layout.Fields.Select(static field => field.Type)],
                         valueHandles, isInstanceMethod: true), bodyOffset, MetadataTokens.ParameterHandle(1));
                 if (constructor != constructorHandles[layout.Name]) throw new InvalidOperationException("Unstable CLR constructor order.");
                 TypeDefinitionHandle handleType = metadata.AddTypeDefinition(
-                    TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit,
+                    (layout.IsPublic ? TypeAttributes.Public : TypeAttributes.NotPublic) |
+                    TypeAttributes.Sealed | TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit,
                     metadata.GetOrAddString("RustSharp.Generated.Values"), metadata.GetOrAddString(layout.Name),
                     valueTypeBase, firstValueField, constructor);
                 if (handleType != valueHandles[layout.Name]) throw new InvalidOperationException("Unstable CLR value type order.");
@@ -766,6 +768,12 @@ public static partial class ClrLirAssemblyEmitter
             case ClrLirTypeKind.I32:
                 encoder.Int32();
                 break;
+            case ClrLirTypeKind.U32:
+                encoder.UInt32();
+                break;
+            case ClrLirTypeKind.U64:
+                encoder.UInt64();
+                break;
             case ClrLirTypeKind.Bool:
                 encoder.Boolean();
                 break;
@@ -861,6 +869,21 @@ public static partial class ClrLirAssemblyEmitter
                         break;
                     case ClrLirLoadInt32 loadInt32:
                         _ = descriptor.Append(':').Append(loadInt32.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case ClrLirLoadUInt32 loadUInt32:
+                        _ = descriptor.Append(':').Append(loadUInt32.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case ClrLirLoadUInt64 loadUInt64:
+                        _ = descriptor.Append(':').Append(loadUInt64.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        break;
+                    case ClrLirFormatUnsigned format:
+                        _ = descriptor.Append(':').Append(format.Type);
+                        break;
+                    case ClrLirOwnFormattedText ownedText:
+                        _ = descriptor.Append(':').Append(ownedText.TemporaryLocal).Append(':').Append(ownedText.MaximumUtf8Bytes);
+                        break;
+                    case ClrLirIntegerCast cast:
+                        _ = descriptor.Append(':').Append(cast.Source).Append(':').Append(cast.Target);
                         break;
                     case ClrLirLoadBoolean loadBoolean:
                         _ = descriptor.Append(':').Append(loadBoolean.Value ? '1' : '0');

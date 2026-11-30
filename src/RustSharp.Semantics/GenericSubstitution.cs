@@ -129,6 +129,20 @@ internal sealed class GenericBudget
 
     public GenericAnalysisLimits Limits { get; }
 
+    internal CancellationToken CancellationToken => cancellationToken;
+
+    internal int RemainingOperations
+    {
+        get
+        {
+            Step();
+            int remaining = Limits.MaximumWork - work;
+            if (remaining <= 0)
+                throw new GenericFailure(GenericAnalysisStatus.LimitExceeded, "Generic analysis exceeded its work budget.");
+            return remaining;
+        }
+    }
+
     internal TimeSpan RemainingTime
     {
         get

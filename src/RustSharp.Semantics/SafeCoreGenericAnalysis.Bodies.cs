@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using RustSharp.Syntax;
 using N = RustSharp.Semantics.SafeCoreHirNodeKind;
 
@@ -13,7 +14,9 @@ public static partial class SafeCoreGenericAnalysis
             private readonly Dictionary<SafeCoreSymbol, (RustType Type, bool Mutable)> locals = [];
             private readonly Dictionary<int, RustType> types = [];
             private readonly Dictionary<int, GenericFunctionInstance> calls = [];
+            private readonly List<GenericTraitMethodCall> traitCalls = [];
             private readonly Dictionary<int, int> constants = [];
+            private readonly Dictionary<int, ulong> unsignedConstants = [];
             private readonly HashSet<int> diverges = [];
 
             public SafeCoreGenericFunctionDefinition Run()
@@ -28,7 +31,10 @@ public static partial class SafeCoreGenericAnalysis
                 CollectSignatureEvidence(definition.Node, 0);
                 var plan = new GenericFunctionDefinition(Key(definition.Node.DeclaredSymbol!), definition.Parameters,
                     definition.ParameterTypes, definition.ReturnType,
-                    [.. calls.OrderBy(static entry => entry.Key).Select(static entry => entry.Value)], definition.Bounds);
+                    [.. calls.OrderBy(static entry => entry.Key).Select(static entry => entry.Value)], definition.Bounds)
+                {
+                    TraitCalls = [.. traitCalls],
+                };
                 return new(plan.Id, definition.Node, definition.Body, plan,
                     types.ToImmutableDictionary(), calls.ToImmutableDictionary());
             }
@@ -40,7 +46,7 @@ public static partial class SafeCoreGenericAnalysis
                 foreach (SafeCoreHirNode child in owner.Parts(node)) CollectSignatureEvidence(child, depth + 1);
             }
 
-            private RustType Expression(SafeCoreHirNode node, RustType? expected, int depth)
+            private RustType Expression(SafeCoreHirNode node, RustType? expected, int depth, bool readSharedReceiver = false)
             {
                 owner.Step(node, depth);
                 RustType type;
@@ -104,20 +110,37 @@ public static partial class SafeCoreGenericAnalysis
                             type = Construct(node, nominal, [], expected, depth);
                             break;
                         }
+                        if (TryFunctionItem(node, out RustType functionItem))
+                        {
+                            type = functionItem;
+                            break;
+                        }
                         if (node.ChildIds.Count != 0) Unsupported(node);
                         if (node.ReferencedSymbol is null || !locals.TryGetValue(node.ReferencedSymbol, out var local))
                             Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported, "Only bound local and parameter values are supported here.");
                         type = locals[node.ReferencedSymbol!].Type;
+                        if (IsSharedReceiverType(type) && !readSharedReceiver)
+                            Fail(node, SafeCoreGenericDiagnosticCodes.Unsupported,
+                                "A shared enum receiver may only be used as the direct scrutinee of a discriminant match.");
                         break;
                     case N.LiteralExpression:
                         if (node.Value is "true" or "false") type = RustType.Bool;
-                        else { constants[node.Id] = Integer(node, false); type = RustType.I32; }
+                        else if (owner.enableCoreEnums && SyntaxTree.TryDecodeStringLiteral(node.Value ?? string.Empty, out _))
+                            type = RustType.Text;
+                        else
+                        {
+                            type = owner.enableCoreEnums ? IntegerType(node, expected) : RustType.I32;
+                            if (type.Equals(RustType.I32)) constants[node.Id] = Integer(node, false);
+                            else unsignedConstants[node.Id] = UnsignedInteger(node, type);
+                        }
                         break;
                     case N.TupleExpression:
                         if (node.ChildIds.Count == 1 && !node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.HasTrailingComma))
                         {
                             type = Expression(owner.Child(node, 0), expected, depth + 1);
                             if (constants.TryGetValue(node.ChildIds[0], out int constant)) constants[node.Id] = constant;
+                            if (unsignedConstants.TryGetValue(node.ChildIds[0], out ulong unsignedConstant))
+                                unsignedConstants[node.Id] = unsignedConstant;
                         }
                         else
                         {
@@ -143,13 +166,20 @@ public static partial class SafeCoreGenericAnalysis
                             diverges.Contains(node.ChildIds[1]) && diverges.Contains(node.ChildIds[2])) diverges.Add(node.Id);
                         break;
                     case N.UnaryExpression:
-                        type = Unary(node, depth);
+                        type = Unary(node, expected, depth);
                         if (diverges.Contains(node.ChildIds[0])) type = Never;
                         break;
                     case N.BinaryExpression:
-                        type = Binary(node, depth);
+                        type = Binary(node, expected, depth);
                         if (diverges.Contains(node.ChildIds[0]) || node.Value is not ("&&" or "||") && diverges.Contains(node.ChildIds[1]))
                             type = Never;
+                        break;
+                    case N.CastExpression when owner.enableCoreEnums:
+                        RustType source = Expression(owner.Child(node, 0), null, depth + 1);
+                        type = owner.Type(owner.Child(node, 1), definition, depth + 1);
+                        if (source.Equals(Never)) type = Never;
+                        else if ((!Numeric(source) && !source.Equals(RustType.Bool)) || !Numeric(type))
+                            Fail(node, "RSCORE1001", "A core-v1 cast requires a scalar integer target and an integer or boolean source.");
                         break;
                     case N.CallExpression:
                         type = Call(node, expected, depth);
@@ -157,6 +187,9 @@ public static partial class SafeCoreGenericAnalysis
                         break;
                     case N.MatchExpression:
                         type = Match(node, expected, depth);
+                        break;
+                    case N.TryExpression:
+                        type = TryExpression(node, expected, depth);
                         break;
                     case N.StructExpression:
                         if (node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.StructUpdate) || node.ReferencedSymbol is null ||
@@ -187,6 +220,10 @@ public static partial class SafeCoreGenericAnalysis
             {
                 SafeCoreHirNode callee = owner.Child(node, 0);
                 owner.Step(callee, depth);
+                if (callee.Kind == N.QualifiedTraitMethod)
+                    return TraitCall(node, callee, expected, depth);
+                if (owner.enableCoreEnums && callee.Kind == N.MemberExpression)
+                    return ReceiverCall(node, callee, expected, depth);
                 if (callee.Kind == N.NameExpression && callee.ReferencedSymbol is not null &&
                     TryGetEnumVariant(callee, out _, out _))
                     return ConstructEnumVariant(node, callee, [.. owner.Parts(node).Skip(1)], expected, depth);
@@ -196,25 +233,43 @@ public static partial class SafeCoreGenericAnalysis
                     return Construct(node, constructor, [.. owner.Parts(node).Skip(1)], expected, depth);
                 if (callee.Kind != N.NameExpression || callee.ReferencedSymbol is null ||
                     !owner.definitions.TryGetValue(Key(callee.ReferencedSymbol), out Declaration? target) || target.Node.Kind != N.Function)
+                {
+                    if (TryCallFunctionValue(node, callee, depth, out RustType result)) return result;
                     Fail(callee, SafeCoreGenericDiagnosticCodes.InvalidCall, "Only direct calls to declared functions are supported.");
+                }
                 Declaration function = owner.definitions[Key(callee.ReferencedSymbol!)];
-                if (node.ChildIds.Count - 1 != function.ParameterTypes.Length)
+                Dictionary<string, RustType> bindings = function.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentAssociatedFunction)
+                    ? BindAssociatedArguments(callee, function)
+                    : BindExplicitArguments(callee, function.Parameters);
+                return BindFunctionCall(node, callee, function, [.. owner.Parts(node).Skip(1)], bindings, expected, depth);
+            }
+
+            private RustType BindFunctionCall(SafeCoreHirNode node, SafeCoreHirNode callee, Declaration function,
+                IReadOnlyList<SafeCoreHirNode> arguments, Dictionary<string, RustType> bindings, RustType? expected,
+                int depth, RustType? receiverType = null)
+            {
+                if (arguments.Count != function.ParameterTypes.Length)
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The argument count does not match the function signature.");
-                Dictionary<string, RustType> bindings = BindExplicitArguments(callee, function.Parameters,
-                    function.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentAssociatedFunction));
                 // Rigid caller parameters and callee variables have distinct qualified identities.
                 if (expected is not null && !expected.Equals(Never))
-                    Infer(function.ReturnType, expected, bindings, node, 0);
+                    InferAssociatedCallType(function.ReturnType, expected, bindings, node);
                 for (int index = 0; index < function.ParameterTypes.Length; index++)
                 {
                     RustType template = function.ParameterTypes[index];
                     RustType substituted = owner.Substitute(template, bindings);
                     bool resolved = !ContainsCalleeParameter(substituted, function.Parameters, 0);
-                    SafeCoreHirNode argumentNode = owner.Child(node, index + 1);
+                    SafeCoreHirNode originalArgument = arguments[index];
+                    bool sharedReceiver = index == 0 && IsSharedReceiverType(template);
+                    SafeCoreHirNode argumentNode = sharedReceiver && originalArgument.Kind == N.UnaryExpression && originalArgument.Value == "&"
+                        ? owner.Child(originalArgument, 0) : originalArgument;
+                    RustType? argumentExpected = resolved ? substituted : null;
+                    if (sharedReceiver && argumentExpected is not null) argumentExpected = argumentExpected.Arguments[0];
                     RustType actual;
                     try
                     {
-                        actual = Expression(argumentNode, resolved ? substituted : null, depth + 1);
+                        actual = index == 0 && receiverType is not null
+                            ? receiverType
+                            : Expression(argumentNode, argumentExpected, depth + 1);
                     }
                     catch (SourceFailure failure) when (resolved &&
                         failure.Diagnostic.Code == SafeCoreGenericDiagnosticCodes.BodyMismatch)
@@ -226,11 +281,14 @@ public static partial class SafeCoreGenericAnalysis
                         Fail(argumentNode, SafeCoreGenericDiagnosticCodes.InvalidCall, failure.Diagnostic.Message);
                         throw;
                     }
-                    if (!actual.Equals(Never)) Infer(template, actual, bindings, owner.Child(node, index + 1), 0);
-                    if (resolved) Require(actual, substituted, owner.Child(node, index + 1));
+                    if (sharedReceiver && !actual.Equals(Never)) actual = SharedReceiverType(actual);
+                    if (argumentNode.Id != originalArgument.Id && diverges.Contains(argumentNode.Id)) diverges.Add(originalArgument.Id);
+                    if (!actual.Equals(Never)) InferAssociatedCallType(template, actual, bindings, argumentNode);
+                    if (resolved) Require(actual, substituted, argumentNode);
                 }
                 if (function.Parameters.Any(parameter => !bindings.ContainsKey(parameter)))
                     Fail(callee, SafeCoreGenericDiagnosticCodes.InvalidCall, "Type arguments cannot be inferred; supply explicit arguments or a result type.");
+                if (owner.enableCoreEnums) CheckAssociatedCallArguments(function.ParameterTypes, arguments, bindings);
                 var instance = new GenericFunctionInstance(Key(function.Node.DeclaredSymbol!),
                     [.. function.Parameters.Select(parameter => bindings[parameter])]);
                 foreach (RustType argument in instance.Arguments) owner.WellFormed(argument, definition.Bounds, 0);
@@ -280,7 +338,9 @@ public static partial class SafeCoreGenericAnalysis
             private RustType Match(SafeCoreHirNode node, RustType? expected, int depth)
             {
                 if (node.ChildIds.Count < 2) Unsupported(node);
-                RustType scrutinee = Expression(owner.Child(node, 0), null, depth + 1);
+                RustType scrutinee = Expression(owner.Child(node, 0), null, depth + 1, readSharedReceiver: true);
+                bool sharedReceiver = IsSharedReceiverType(scrutinee);
+                if (sharedReceiver) scrutinee = scrutinee.Arguments[0];
                 Declaration? enumeration = null;
                 if (scrutinee.Kind != RustTypeKind.Named ||
                     !owner.definitions.TryGetValue(scrutinee.Name, out enumeration) ||
@@ -306,6 +366,9 @@ public static partial class SafeCoreGenericAnalysis
                         }
                         else if (pattern.Kind == N.PathPattern)
                         {
+                            if (sharedReceiver && owner.Parts(pattern).Any(static payload => payload.Kind != N.WildcardPattern))
+                                Fail(pattern, SafeCoreGenericDiagnosticCodes.Unsupported,
+                                    "A discriminant match on a shared receiver cannot bind or move its payload.");
                             string variantName = BindEnumPattern(pattern, scrutinee, depth + 1);
                             if (!guarded) covered.Add(variantName);
                         }
@@ -386,16 +449,12 @@ public static partial class SafeCoreGenericAnalysis
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, $"Call argument type '{actual}' does not match '{template}'.");
             }
 
-            private Dictionary<string, RustType> BindExplicitArguments(SafeCoreHirNode path, ImmutableArray<string> parameters,
-                bool inherent = false)
+            private Dictionary<string, RustType> BindExplicitArguments(SafeCoreHirNode path, ImmutableArray<string> parameters)
             {
                 var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
                 var explicitTypes = new List<RustType>();
                 foreach (SafeCoreHirNode segment in owner.Parts(path))
                 {
-                    if (inherent && segment.Span.End == path.Span.End)
-                        Fail(segment, SafeCoreGenericDiagnosticCodes.InvalidCall,
-                            "Supply explicit type arguments on the owning enum, since this associated function has no type parameters.");
                     foreach (SafeCoreHirNode argument in owner.Parts(segment)) explicitTypes.Add(ReadType(argument));
                 }
                 if (explicitTypes.Count == 0) return bindings;
@@ -432,7 +491,7 @@ public static partial class SafeCoreGenericAnalysis
                 }
             }
 
-            private RustType Unary(SafeCoreHirNode node, int depth)
+            private RustType Unary(SafeCoreHirNode node, RustType? expected, int depth)
             {
                 if (node.Value == "-" && owner.Child(node, 0).Kind == N.LiteralExpression && owner.Child(node, 0).Value is not ("true" or "false"))
                 {
@@ -441,19 +500,21 @@ public static partial class SafeCoreGenericAnalysis
                     return RustType.I32;
                 }
                 if (node.Value is not ("-" or "!")) Unsupported(node);
-                RustType type = Expression(owner.Child(node, 0), null, depth + 1);
+                RustType type = Expression(owner.Child(node, 0), node.Value == "!" && owner.enableCoreEnums ? expected : null, depth + 1);
                 if (node.Value == "-") Require(type, RustType.I32, node);
-                else if (!Scalar(type)) Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "The ! operator requires bool or i32.");
+                else if (!Scalar(type)) Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "The ! operator requires bool or integer.");
                 if (constants.TryGetValue(node.ChildIds[0], out int value))
                 {
                     if (node.Value == "-" && value == int.MinValue)
-                        Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Constant negation overflows i32.");
+                        Fail(node, OverflowDiagnostic, "Constant negation overflows i32.");
                     constants[node.Id] = node.Value == "-" ? -value : ~value;
                 }
+                if (node.Value == "!" && unsignedConstants.TryGetValue(node.ChildIds[0], out ulong unsigned))
+                    unsignedConstants[node.Id] = ~unsigned & UnsignedMaximum(type);
                 return type;
             }
 
-            private RustType Binary(SafeCoreHirNode node, int depth)
+            private RustType Binary(SafeCoreHirNode node, RustType? expected, int depth)
             {
                 SafeCoreHirNode left = owner.Child(node, 0);
                 SafeCoreHirNode right = owner.Child(node, 1);
@@ -468,9 +529,25 @@ public static partial class SafeCoreGenericAnalysis
                     Expression(right, target, depth + 1);
                     return RustType.Unit;
                 }
-                if (node.Value is not ("+" or "-" or "*" or "==" or "!=" or "<" or "<=" or ">" or ">=" or "&&" or "||")) Unsupported(node);
-                RustType lhs = Expression(left, null, depth + 1);
-                RustType rhs = Expression(right, null, depth + 1);
+                bool arithmetic = node.Value is "+" or "-" or "*" ||
+                    owner.enableCoreEnums && node.Value is "/" or "%";
+                bool bitwise = owner.enableCoreEnums && node.Value is "&" or "|" or "^";
+                if (!arithmetic && !bitwise &&
+                    node.Value is not ("==" or "!=" or "<" or "<=" or ">" or ">=" or "&&" or "||")) Unsupported(node);
+                RustType? hint = owner.enableCoreEnums && (arithmetic || bitwise) && expected is not null &&
+                    (Numeric(expected) || bitwise && expected.Equals(RustType.Bool)) ? expected : null;
+                RustType lhs;
+                RustType rhs;
+                if (owner.enableCoreEnums && IsUnsuffixedInteger(left) && !IsUnsuffixedInteger(right))
+                {
+                    rhs = Expression(right, hint, depth + 1);
+                    lhs = Expression(left, hint ?? rhs, depth + 1);
+                }
+                else
+                {
+                    lhs = Expression(left, hint, depth + 1);
+                    rhs = Expression(right, owner.enableCoreEnums && !lhs.Equals(Never) ? hint ?? lhs : hint, depth + 1);
+                }
                 if (node.Value is "&&" or "||")
                 {
                     Require(lhs, RustType.Bool, left); Require(rhs, RustType.Bool, right);
@@ -481,25 +558,57 @@ public static partial class SafeCoreGenericAnalysis
                         Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Equality on this type requires unsupported trait operations.");
                     Require(lhs, rhs.Equals(Never) ? lhs : rhs, node);
                 }
+                else if (owner.enableCoreEnums)
+                {
+                    RustType operand = lhs.Equals(Never) ? rhs : lhs;
+                    bool valid = operand.Equals(Never) || Numeric(operand) ||
+                        (bitwise || !arithmetic) && operand.Equals(RustType.Bool);
+                    if (!valid)
+                        Fail(node, "RSCORE1005", "The operator requires compatible scalar operands.");
+                    Require(lhs, operand, left);
+                    Require(rhs, operand, right);
+                }
                 else { Require(lhs, RustType.I32, left); Require(rhs, RustType.I32, right); }
                 if (node.Value is "+" or "-" or "*" && constants.TryGetValue(left.Id, out int a) && constants.TryGetValue(right.Id, out int b))
                 {
                     long result = node.Value switch { "+" => (long)a + b, "-" => (long)a - b, _ => (long)a * b };
-                    if (result is < int.MinValue or > int.MaxValue) Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Constant arithmetic overflows i32.");
+                    if (result is < int.MinValue or > int.MaxValue) Fail(node, OverflowDiagnostic, "Constant arithmetic overflows i32.");
                     constants[node.Id] = (int)result;
                 }
-                return node.Value is "+" or "-" or "*" ? RustType.I32 : RustType.Bool;
+                if (node.Value is "+" or "-" or "*" && unsignedConstants.TryGetValue(left.Id, out ulong first) &&
+                    unsignedConstants.TryGetValue(right.Id, out ulong second))
+                    unsignedConstants[node.Id] = FoldUnsigned(node, lhs, first, second);
+                return arithmetic || bitwise ? lhs.Equals(Never) ? rhs : lhs : RustType.Bool;
             }
 
             private RustType Print(SafeCoreHirNode node, int depth)
             {
-                if (node.ChildIds.Count is < 1 or > 2) Unsupported(node);
+                bool returnsText = node.Value == "format";
+                if (returnsText && !owner.enableCoreEnums) Unsupported(node);
+                if (node.ChildIds.Count is < 1 or > 2)
+                {
+                    if (owner.enableCoreEnums)
+                        Fail(node, "RSCORE1004", "Core-v1 format expressions allow one literal and at most one value.");
+                    Unsupported(node);
+                }
                 SafeCoreHirNode format = owner.Child(node, 0);
-                if (format.Kind != N.LiteralExpression || format.Value is null || !SyntaxTree.TryDecodeStringLiteral(format.Value, out _)) Unsupported(format);
-                SyntaxTree.TryDecodeStringLiteral(format.Value!, out string text);
+                string text = string.Empty;
+                if (format.Kind != N.LiteralExpression || format.Value is null ||
+                    !SyntaxTree.TryDecodeStringLiteral(format.Value, out text))
+                {
+                    if (owner.enableCoreEnums)
+                        Fail(format, "RSCORE1004", "Core-v1 format strings must be regular string literals.");
+                    Unsupported(format);
+                }
                 if (node.ChildIds.Count == 1)
                 {
-                    if (text.Contains('{', StringComparison.Ordinal) || text.Contains('}', StringComparison.Ordinal)) Unsupported(format);
+                    if (text.Contains('{', StringComparison.Ordinal) || text.Contains('}', StringComparison.Ordinal))
+                    {
+                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "A literal-only format expression cannot contain format fields.");
+                        Unsupported(format);
+                    }
+
+                    if (returnsText) CheckFormatLiteralBudget(format, text);
                 }
                 else
                 {
@@ -508,14 +617,32 @@ public static partial class SafeCoreGenericAnalysis
                     else if (text == "{:?}") trait = ResolveFormattingTrait("Debug", format);
                     else
                     {
+                        if (owner.enableCoreEnums) Fail(format, "RSCORE1004", "Core-v1 format expressions support exactly one {} or {:?} field.");
                         Unsupported(format);
                         return RustType.Unit;
                     }
-                    RustType value = Expression(owner.Child(node, 1), null, depth + 1);
-                    RequireFormattingTrait(value, trait);
+                    SafeCoreHirNode argument = owner.Child(node, 1);
+                    RustType value = Expression(argument, null, depth + 1);
+                    bool displayText = owner.enableCoreEnums && text == "{}" &&
+                        value.Kind is RustTypeKind.Text or RustTypeKind.OwnedText;
+                    if (displayText && returnsText && argument.Kind == N.LiteralExpression &&
+                        SyntaxTree.TryDecodeStringLiteral(argument.Value!, out string literal))
+                        CheckFormatLiteralBudget(argument, literal);
+                    if (!displayText)
+                    {
+                        if (owner.enableCoreEnums && !Scalar(value) && value.Kind != RustTypeKind.Parameter)
+                            Fail(argument, "RSCORE1003", "Core-v1 formatting requires a supported scalar or a display string.");
+                        RequireFormattingTrait(value, trait);
+                    }
                     if (diverges.Contains(node.ChildIds[1])) return Never;
                 }
-                return RustType.Unit;
+                return returnsText ? RustType.OwnedText : RustType.Unit;
+            }
+
+            private static void CheckFormatLiteralBudget(SafeCoreHirNode node, string text)
+            {
+                if (Encoding.UTF8.GetByteCount(text) > CoreFormattingMaximumUtf8Bytes)
+                    Fail(node, "RSCORE0001", "Formatted output exceeds the core-v1 UTF-8 byte budget.");
             }
 
             private string ResolveFormattingTrait(string shortName, SafeCoreHirNode format)
@@ -541,6 +668,8 @@ public static partial class SafeCoreGenericAnalysis
                 owner.traits.Prove(new GenericTraitObligation(trait, value), definition.Bounds);
             }
 
+            private string OverflowDiagnostic => owner.enableCoreEnums ? "RSCORE1002" : SafeCoreGenericDiagnosticCodes.BodyMismatch;
+
             private int Integer(SafeCoreHirNode node, bool negative)
             {
                 string text = node.Value ?? string.Empty;
@@ -561,7 +690,7 @@ public static partial class SafeCoreGenericAnalysis
                     if (digit < 0 || digit >= radix) Unsupported(node);
                     value = value * radix + digit;
                     if (value > (negative ? 2147483648L : int.MaxValue))
-                        Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, "Integer literal is outside i32 range.");
+                        Fail(node, OverflowDiagnostic, "Integer literal is outside i32 range.");
                 }
                 return (int)(negative ? -value : value);
             }
@@ -571,7 +700,72 @@ public static partial class SafeCoreGenericAnalysis
                 if (!actual.Equals(Never) && !actual.Equals(expected))
                     Fail(node, SafeCoreGenericDiagnosticCodes.BodyMismatch, $"Expected '{expected}', found '{actual}'.");
             }
-            private static bool Scalar(RustType type) => type.Equals(RustType.I32) || type.Equals(RustType.Bool) || type.Equals(Never);
+            private static bool Scalar(RustType type) => Numeric(type) || type.Equals(RustType.Bool) || type.Equals(Never);
+
+            private static bool Numeric(RustType type) =>
+                type.Kind is RustTypeKind.I32 or RustTypeKind.U32 or RustTypeKind.U64 or RustTypeKind.Usize;
+
+            private static bool IsUnsuffixedInteger(SafeCoreHirNode node) =>
+                node.Kind == N.LiteralExpression && node.Value is { Length: > 0 } value &&
+                char.IsAsciiDigit(value[0]) && IntegerSuffix(value) is null;
+
+            private static RustType IntegerType(SafeCoreHirNode node, RustType? expected) =>
+                IntegerSuffix(node.Value ?? string.Empty) ??
+                (expected is not null && Numeric(expected) ? expected : RustType.I32);
+
+            private static RustType? IntegerSuffix(string text) =>
+                text.EndsWith("usize", StringComparison.Ordinal) ? RustType.Usize :
+                text.EndsWith("u64", StringComparison.Ordinal) ? RustType.U64 :
+                text.EndsWith("u32", StringComparison.Ordinal) ? RustType.U32 :
+                text.EndsWith("i32", StringComparison.Ordinal) ? RustType.I32 : null;
+
+            private static ulong UnsignedInteger(SafeCoreHirNode node, RustType type)
+            {
+                string text = node.Value ?? string.Empty;
+                if (text.Length is 0 or > 128) Unsupported(node);
+                if (IntegerSuffix(text) is not null) text = text[..^type.Name.Length];
+                text = text.Replace("_", string.Empty, StringComparison.Ordinal);
+                int radix = 10;
+                if (text.StartsWith("0x", StringComparison.Ordinal)) { radix = 16; text = text[2..]; }
+                else if (text.StartsWith("0o", StringComparison.Ordinal)) { radix = 8; text = text[2..]; }
+                else if (text.StartsWith("0b", StringComparison.Ordinal)) { radix = 2; text = text[2..]; }
+                try
+                {
+                    ulong value = Convert.ToUInt64(text, radix);
+                    if (value > UnsignedMaximum(type))
+                        Fail(node, "RSCORE1002", $"Integer literal is outside {type} range.");
+                    return value;
+                }
+                catch (OverflowException)
+                {
+                    Fail(node, "RSCORE1002", $"Integer literal is outside {type} range.");
+                    return 0;
+                }
+                catch (FormatException) { Unsupported(node); return 0; }
+            }
+
+            private static ulong UnsignedMaximum(RustType type) => type.Equals(RustType.U32) ? uint.MaxValue : ulong.MaxValue;
+
+            private static ulong FoldUnsigned(SafeCoreHirNode node, RustType type, ulong left, ulong right)
+            {
+                try
+                {
+                    ulong result = node.Value switch
+                    {
+                        "+" => checked(left + right),
+                        "-" => checked(left - right),
+                        _ => checked(left * right),
+                    };
+                    if (result > UnsignedMaximum(type))
+                        Fail(node, "RSCORE1002", $"Constant arithmetic overflows {type}.");
+                    return result;
+                }
+                catch (OverflowException)
+                {
+                    Fail(node, "RSCORE1002", $"Constant arithmetic overflows {type}.");
+                    return 0;
+                }
+            }
             private static bool Statement(SafeCoreHirNode node) => node.Kind is N.LetStatement or N.ReturnStatement or N.ExpressionStatement or N.Attribute;
         }
     }

@@ -31,6 +31,8 @@ jobs:
         run: sudo apt-get install --no-install-recommends -y clang zlib1g-dev
       - run: dotnet build RustSharp.slnx -c Release
       - run: dotnet tool restore --tool-manifest .config/dotnet-tools.json
+      - name: Run bounded core-v1 contract and runtime regressions
+        run: dotnet run --project tests/RustSharp.Tests -c Release --no-build --no-restore -- --filter P2-01 --timeout 30 --deadline 120
       - name: Run generated consumer regression tests
         run: dotnet run --project tests/RustSharp.Tests -c Release --no-build --no-restore -- --filter 'core-v1 generated' --timeout 60 --deadline 120
       - name: Compile and execute the Native AOT consumer

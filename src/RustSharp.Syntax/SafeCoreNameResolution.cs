@@ -145,6 +145,7 @@ public static class SafeCoreNameResolution
             EnableGenericExtensions = options.EnableGenericExtensions,
             EnableDropImplementations = options.EnableDropImplementations,
             EnableInherentAssociatedFunctions = options.EnableInherentAssociatedFunctions,
+            EnableCoreFormatting = options.EnableCoreFormatting,
             EnableLoopLabels = options.EnableLoopLabels,
             Crates = options.Crates,
             Timeout = options.Timeout > TimeSpan.Zero && options.Timeout <= TimeSpan.FromMinutes(1)
@@ -168,6 +169,7 @@ public static class SafeCoreNameResolution
     private sealed class Resolver
     {
         private readonly SafeCoreNameResolutionOptions _options;
+        private bool _resolvingTraitSlot;
         private readonly string _sourcePath;
         private readonly List<Diagnostic> _diagnostics = [];
         private readonly Dictionary<TextSpan, SymbolBuilder> _patternBindings = [];
@@ -342,6 +344,9 @@ public static class SafeCoreNameResolution
                 PatternBindings = new System.Collections.ObjectModel.ReadOnlyDictionary<TextSpan, SafeCoreSymbol>(
                     publicPatternBindings),
                 InherentFunctions = _inherentFunctions.ToImmutable(),
+                TraitImplementationFunctions = _options.EnableInherentAssociatedFunctions
+                    ? _implementationFunctions.ToImmutableDictionary(static entry => entry.Key.Span, static entry => entry.Value)
+                    : ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>.Empty,
                 Crates = _options.Crates,
             };
         }
@@ -883,16 +888,36 @@ public static class SafeCoreNameResolution
             foreach (SafeCoreAssociatedItemSyntax item in implementation.Items)
             {
                 if (!Step(item.Span)) return;
-                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null, GenericParameters.Count: 0,
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null,
                         WhereClause: null, IsConst: false } function ||
-                    function.Parameters.Any(static parameter => parameter.Receiver is not null))
+                    function.GenericParameters.Any(static parameter => parameter is not
+                        { Kind: SafeCoreGenericParameterKind.Type, Bounds.Count: 0, Constraints.Count: 0, DefaultType: null, Attributes.Count: 0 }) ||
+                    function.Parameters.Count != 0 && function.Parameters[0].Receiver is { } receiver &&
+                    (receiver.ExplicitType is not null || receiver.IsByReference &&
+                        (receiver.IsMutable || receiver.Lifetime is not null || function.Parameters.Count != 1)))
                 {
                     RejectNewSyntax(item.Span);
                     return;
                 }
                 RejectUnsupportedAttributes(function.Attributes, function.Span);
-                var source = new SafeCoreFunctionSyntax(function.Name, implementation.GenericParameters,
-                    function.Parameters, function.ReturnType, function.Body,
+                IReadOnlyList<SafeCoreParameterSyntax> parameters = function.Parameters;
+                if (parameters.Count != 0 && parameters[0] is { Receiver: { } selfReceiver } first)
+                {
+                    // Each method resolves these generic arguments in its own lexical scope.
+                    TextSpan receiverSpan = first.Pattern.Span;
+                    SafeCorePathSegmentSyntax owner = target with
+                    {
+                        Span = receiverSpan,
+                        GenericArguments = [.. target.GenericArguments.Select(argument => argument with { Span = receiverSpan })],
+                        Arguments = [],
+                    };
+                    SafeCoreTypeSyntax type = self with { Segments = [owner], Span = receiverSpan };
+                    if (selfReceiver.IsByReference)
+                        type = new SafeCoreReferenceTypeSyntax(null, false, type, selfReceiver.Span);
+                    parameters = [first with { Type = type, Receiver = null }, .. parameters.Skip(1)];
+                }
+                var source = new SafeCoreFunctionSyntax(function.Name, [.. implementation.GenericParameters, .. function.GenericParameters],
+                    parameters, function.ReturnType, function.Body,
                     function.Visibility.Kind == SafeCoreVisibilityKind.Public, function.Attributes, function.Span)
                 {
                     Visibility = function.Visibility,
@@ -905,17 +930,49 @@ public static class SafeCoreNameResolution
 
         private void CollectTrait(SafeCoreTraitSyntax trait, ScopeBuilder parent)
         {
-            if (trait.GenericParameters.Count != 0 || trait.Bounds.Count != 0 ||
-                trait.WhereClause is not null || trait.Items.Count != 0)
+            if (trait.GenericParameters.Count != 0 || trait.WhereClause is not null ||
+                !_options.EnableInherentAssociatedFunctions && (trait.Bounds.Count != 0 || trait.Items.Count != 0) ||
+                trait.Bounds.Any(static bound => bound is not SafeCoreTraitBoundSyntax { IsOptional: false, GenericParameters.Count: 0 }))
             {
                 RejectNewSyntax(trait.Span);
                 return;
             }
             RejectUnsupportedAttributes(trait.InnerAttributes, trait.Span);
-            _ = AddSymbol(parent, trait.Name, SafeCoreSymbolKind.Trait,
+            SymbolBuilder? symbol = AddSymbol(parent, trait.Name, SafeCoreSymbolKind.Trait,
                 SafeCoreSymbolNamespace.Type, trait.IsPublic, trait.Span,
                 isImport: false, targetPath: null, visibility: trait.Visibility);
+            if (symbol is null || trait.Items.Count == 0) return;
+            ScopeBuilder? scope = CreateScope(parent, symbol.QualifiedName, parent.ModulePath);
+            if (scope is null) return;
+            scope.Span = trait.Span;
+            symbol.MemberScope = scope;
+            foreach (SafeCoreAssociatedItemSyntax item in trait.Items)
+            {
+                if (!Step(item.Span)) return;
+                if (item is SafeCoreAssociatedTypeSyntax { Type: null } associatedType && IsPlainAssociatedType(associatedType))
+                {
+                    _ = AddSymbol(scope, associatedType.Name, SafeCoreSymbolKind.TypeAlias, SafeCoreSymbolNamespace.Type,
+                        isPublic: true, associatedType.Span, isImport: false, targetPath: null);
+                    continue;
+                }
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: null } method || !IsTraitFunction(method))
+                {
+                    RejectNewSyntax(item.Span);
+                    return;
+                }
+                RejectUnsupportedAttributes(method.Attributes, method.Span);
+                _ = AddSymbol(scope, method.Name, SafeCoreSymbolKind.Function, SafeCoreSymbolNamespace.Value,
+                    isPublic: true, method.Span, isImport: false, targetPath: null);
+            }
         }
+
+        private static bool IsTraitFunction(SafeCoreAssociatedFunctionSyntax method) =>
+            method is { IsConst: false, WhereClause: null, GenericParameters.Count: 0, Visibility.Kind: SafeCoreVisibilityKind.Private } &&
+            method.Parameters.All(static parameter => parameter is { Receiver: null, Attributes.Count: 0 });
+
+        private static bool IsPlainAssociatedType(SafeCoreAssociatedTypeSyntax type) =>
+            type is { GenericParameters.Count: 0, Bounds.Count: 0, WhereClause: null, Attributes.Count: 0,
+                Visibility.Kind: SafeCoreVisibilityKind.Private };
 
         private void CollectImplementation(SafeCoreImplSyntax implementation, ScopeBuilder parent)
         {
@@ -930,7 +987,12 @@ public static class SafeCoreNameResolution
                 } destructor &&
                 destructor.Parameters[0].Receiver is { IsByReference: true, IsMutable: true } &&
                 destructor.ReturnType is null or SafeCoreUnitTypeSyntax;
-            if (!isDrop && (implementation.Trait is not SafeCorePathTypeSyntax || implementation.Items.Count != 0))
+            bool hasMethods = _options.EnableInherentAssociatedFunctions && implementation.Items.Count != 0 &&
+                implementation.WhereClause is null && implementation.GenericParameters.All(static parameter => parameter is
+                    { Kind: SafeCoreGenericParameterKind.Type, Bounds.Count: 0, Constraints.Count: 0, DefaultType: null, Attributes.Count: 0 });
+            bool hasAssociatedTypes = _options.EnableInherentAssociatedFunctions &&
+                implementation.Items.Any(static item => item is SafeCoreAssociatedTypeSyntax);
+            if (!isDrop && (implementation.Trait is not SafeCorePathTypeSyntax || implementation.Items.Count != 0 && !hasMethods && !hasAssociatedTypes))
             {
                 RejectNewSyntax(implementation.Span);
                 return;
@@ -942,13 +1004,24 @@ public static class SafeCoreNameResolution
             scope.Span = implementation.Span;
             _itemScopes[implementation] = scope;
             CollectGenericParameters(implementation.GenericParameters, scope);
-            if (!isDrop) return;
+            if (!isDrop && !hasMethods && !hasAssociatedTypes) return;
             var methods = new List<SafeCoreFunctionSyntax>();
-            foreach (SafeCoreAssociatedFunctionSyntax associated in implementation.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
+            foreach (SafeCoreAssociatedItemSyntax item in implementation.Items)
             {
-                SafeCoreFunctionSyntax method = NormalizeDropMethod(implementation, associated);
+                if (!Step(item.Span)) return;
+                if (!isDrop && item is SafeCoreAssociatedTypeSyntax { Type: not null } assignment && IsPlainAssociatedType(assignment))
+                    continue;
+                if (item is not SafeCoreAssociatedFunctionSyntax { Body: not null } associated || !isDrop && (!hasMethods || !IsTraitFunction(associated)))
+                {
+                    RejectNewSyntax(item.Span);
+                    return;
+                }
+                SafeCoreFunctionSyntax method = isDrop ? NormalizeDropMethod(implementation, associated) :
+                    new SafeCoreFunctionSyntax(associated.Name,
+                        [.. implementation.GenericParameters.Select(parameter => parameter with { Span = associated.Span })], associated.Parameters,
+                        associated.ReturnType, associated.Body, false, associated.Attributes, associated.Span);
                 methods.Add(method);
-                CollectFunction(method, scope, 1);
+                CollectFunction(method, scope, 1, lexicalParent: hasMethods ? parent : null);
             }
             _implementationFunctions[implementation] = methods.AsReadOnly();
         }
@@ -1435,6 +1508,9 @@ public static class SafeCoreNameResolution
                     case SafeCoreMemberExpressionSyntax member when _options.EnableTypeSystemExtensions || _options.EnableGenericExtensions:
                         CollectNestedExpressionScopes(member.Target, parent, depth + 1);
                         break;
+                    case SafeCoreTryExpressionSyntax attempt when _options.EnableInherentAssociatedFunctions:
+                        CollectNestedExpressionScopes(attempt.Operand, parent, depth + 1);
+                        break;
                     case SafeCoreCastExpressionSyntax cast when _options.EnableTypeSystemExtensions:
                         CollectNestedExpressionScopes(cast.Expression, parent, depth + 1);
                         break;
@@ -1882,7 +1958,8 @@ public static class SafeCoreNameResolution
                         case SafeCoreFunctionSyntax function:
                             ResolveFunction(function, GetItemScope(function, scope), depth + 1);
                             break;
-                        case SafeCoreTraitSyntax when _options.EnableGenericExtensions:
+                        case SafeCoreTraitSyntax trait when _options.EnableGenericExtensions:
+                            if (_options.EnableInherentAssociatedFunctions) ResolveTraitMethods(trait, scope, depth + 1);
                             break;
                         case SafeCoreImplSyntax { Trait: null } inherent when _options.EnableInherentAssociatedFunctions:
                             if (_inherentFunctions.TryGetValue(inherent.Span, out IReadOnlyList<SafeCoreFunctionSyntax>? associated))
@@ -1901,6 +1978,14 @@ public static class SafeCoreNameResolution
                                 ResolveTraitPath(implementation.Trait, implementationScope, depth + 1);
                             ResolveType(implementation.SelfType, implementationScope, depth + 1);
                             ResolveWhereBounds(implementation.WhereClause, implementationScope, depth + 1);
+                            if (_options.EnableInherentAssociatedFunctions)
+                            {
+                                foreach (SafeCoreAssociatedTypeSyntax assignment in implementation.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                                {
+                                    if (!Step(assignment.Span)) return;
+                                    if (assignment.Type is { } type) ResolveType(type, implementationScope, depth + 1);
+                                }
+                            }
                             if (_implementationFunctions.TryGetValue(implementation, out IReadOnlyList<SafeCoreFunctionSyntax>? methods))
                             {
                                 foreach (SafeCoreFunctionSyntax method in methods)
@@ -1939,6 +2024,26 @@ public static class SafeCoreNameResolution
         private void ResolveFunction(SafeCoreFunctionSyntax function, ScopeBuilder scope, int depth)
         {
             ResolveLabelBoundary(() => ResolveFunctionBody(function, scope, depth));
+        }
+
+        private void ResolveTraitMethods(SafeCoreTraitSyntax trait, ScopeBuilder scope, int depth)
+        {
+            foreach (SafeCoreTypeBoundSyntax bound in trait.Bounds)
+            {
+                if (!Step(bound.Span)) return;
+                ResolveTraitPath(((SafeCoreTraitBoundSyntax)bound).Type, scope, depth + 1);
+            }
+            _resolvingTraitSlot = true;
+            try
+            {
+                foreach (SafeCoreAssociatedFunctionSyntax method in trait.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
+                {
+                    if (!Step(method.Span)) return;
+                    foreach (SafeCoreParameterSyntax parameter in method.Parameters) ResolveType(parameter.Type, scope, depth + 1);
+                    if (method.ReturnType is not null) ResolveType(method.ReturnType, scope, depth + 1);
+                }
+            }
+            finally { _resolvingTraitSlot = false; }
         }
 
         private void ResolveFunctionBody(SafeCoreFunctionSyntax function, ScopeBuilder scope, int depth)
@@ -2224,6 +2329,8 @@ public static class SafeCoreNameResolution
                             for (var index = 0; index < call.Arguments.Count && Step(span); index++) pending.Push((call.Arguments[index], depth + 1));
                             break;
                         case SafeCorePrintExpressionSyntax print:
+                            if (print.ReturnsText && !_options.EnableCoreFormatting)
+                                RejectNewSyntax(print.Span);
                             for (var index = 0; index < print.Arguments.Count && Step(span); index++) pending.Push((print.Arguments[index], depth + 1));
                             break;
                         case SafeCoreTupleExpressionSyntax tuple:
@@ -2475,6 +2582,12 @@ public static class SafeCoreNameResolution
             {
                 switch (type)
                 {
+                    case SafeCorePathTypeSyntax { IsAbsolute: false, Segments:
+                        [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false }] or
+                        [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false },
+                            { HasGenericArguments: false, HasFunctionArguments: false }] }
+                        when _resolvingTraitSlot:
+                        break;
                     case SafeCorePathTypeSyntax path:
                     {
                         if (path.IsAbsolute) RejectNewSyntax(path.Span);
@@ -2486,7 +2599,9 @@ public static class SafeCoreNameResolution
                         string pathText = string.Join("::", path.Segments.Select(segment => segment.Name));
                         if (!(path.Segments.Count == 1 && PrimitiveTypeNames.Contains(pathText)))
                         {
-                            ResolveAndRecord(pathText, scope, SafeCoreSymbolNamespace.Type, path.Span);
+                            bool allowFormattingString = _options.EnableCoreFormatting && !path.IsAbsolute &&
+                                path.Segments.Count == 1 && pathText == "String";
+                            ResolveAndRecord(pathText, scope, SafeCoreSymbolNamespace.Type, path.Span, allowFormattingString);
                         }
 
                         for (var segmentIndex = 0; segmentIndex < path.Segments.Count; segmentIndex++)
@@ -2540,6 +2655,12 @@ public static class SafeCoreNameResolution
                     }
                     case SafeCoreReferenceTypeSyntax reference:
                         ResolveType(reference.Inner, scope, depth + 1);
+                        break;
+                    case SafeCoreQualifiedPathTypeSyntax { Trait: SafeCorePathTypeSyntax traitPath,
+                        Segments: [{ HasGenericArguments: false, HasFunctionArguments: false }] } projection
+                        when _options.EnableInherentAssociatedFunctions:
+                        ResolveType(projection.SelfType, scope, depth + 1);
+                        ResolveTraitPath(traitPath, scope, depth + 1);
                         break;
                     case SafeCoreTupleTypeSyntax tuple:
                         for (var index = 0; index < tuple.Elements.Count; index++)
@@ -2619,7 +2740,14 @@ public static class SafeCoreNameResolution
                         ResolveExpression(binary.Right, scope, depth + 1);
                         break;
                     case SafeCoreCallExpressionSyntax call:
-                        ResolveExpression(call.Callee, scope, depth + 1);
+                        if (_options.EnableInherentAssociatedFunctions && call.Callee is SafeCoreQualifiedNameExpressionSyntax qualified)
+                            ResolveTraitCall(qualified, scope, depth + 1);
+                        else if (_options.EnableInherentAssociatedFunctions && call.Callee is SafeCoreMemberExpressionSyntax memberCall)
+                        {
+                            ResolveExpression(memberCall.Target, scope, depth + 1);
+                            ResolveExpressionTypeArguments(memberCall.GenericArguments, scope, depth, memberCall.Span);
+                        }
+                        else ResolveExpression(call.Callee, scope, depth + 1);
                         for (var index = 0; index < call.Arguments.Count; index++)
                         {
                             ResolveExpression(call.Arguments[index], scope, depth + 1);
@@ -2694,6 +2822,9 @@ public static class SafeCoreNameResolution
                     case SafeCoreMemberExpressionSyntax member when _options.EnableTypeSystemExtensions || _options.EnableGenericExtensions:
                         if (member.HasGenericArguments || member.GenericArguments.Count > 0) RejectNewSyntax(member.Span);
                         ResolveExpression(member.Target, scope, depth + 1);
+                        break;
+                    case SafeCoreTryExpressionSyntax attempt when _options.EnableInherentAssociatedFunctions:
+                        ResolveExpression(attempt.Operand, scope, depth + 1);
                         break;
                     case SafeCoreCastExpressionSyntax cast when _options.EnableTypeSystemExtensions:
                         ResolveExpression(cast.Expression, scope, depth + 1);
@@ -2792,12 +2923,34 @@ public static class SafeCoreNameResolution
                     }
                     if (!isEnumOwner) RejectNewSyntax(segment.Span);
                 }
-                foreach (SafeCoreGenericArgumentSyntax argument in segment.GenericArguments)
-                {
-                    if (!Step(argument.Span)) return;
-                    if (argument is SafeCoreTypeArgumentSyntax type) ResolveType(type.Type, scope, depth + 1);
-                    else RejectNewSyntax(argument.Span);
-                }
+                ResolveExpressionTypeArguments(segment.GenericArguments, scope, depth, segment.Span);
+            }
+        }
+
+        private void ResolveTraitCall(SafeCoreQualifiedNameExpressionSyntax callee, ScopeBuilder scope, int depth)
+        {
+            if (callee.TraitType is null || callee.Path.Segments is not [{ HasGenericArguments: false }])
+            {
+                RejectNewSyntax(callee.Span);
+                return;
+            }
+            ResolveType(callee.SelfType, scope, depth + 1);
+            ResolveTraitPath(callee.TraitType, scope, depth + 1);
+        }
+
+        private void ResolveExpressionTypeArguments(IReadOnlyList<SafeCoreGenericArgumentSyntax> arguments,
+            ScopeBuilder scope, int depth, TextSpan span)
+        {
+            if (arguments.Count > _options.MaximumPathSegments)
+            {
+                StopLimit(span);
+                return;
+            }
+            foreach (SafeCoreGenericArgumentSyntax argument in arguments)
+            {
+                if (!Step(argument.Span)) return;
+                if (argument is SafeCoreTypeArgumentSyntax type) ResolveType(type.Type, scope, depth + 1);
+                else RejectNewSyntax(argument.Span);
             }
         }
 
@@ -2861,9 +3014,18 @@ public static class SafeCoreNameResolution
             string path,
             ScopeBuilder scope,
             SafeCoreSymbolNamespace expectedNamespace,
-            TextSpan span)
+            TextSpan span,
+            bool allowFormattingString = false)
         {
-            PathResult result = ResolvePathInternal(path, scope, expectedNamespace, span, emitDiagnostic: true);
+            PathResult result = ResolvePathInternal(path, scope, expectedNamespace, span, emitDiagnostic: !allowFormattingString);
+            if (allowFormattingString)
+            {
+                // Own the prelude fallback only if source lookup found no binding.
+                if (result.Status == SafeCoreNameResolutionStatus.Unresolved)
+                    result = new(SafeCoreNameResolutionStatus.Resolved, null, []);
+                else if (result.Status != SafeCoreNameResolutionStatus.Resolved)
+                    result = ResolvePathInternal(path, scope, expectedNamespace, span, emitDiagnostic: true);
+            }
             if (!Step(span))
             {
                 return;

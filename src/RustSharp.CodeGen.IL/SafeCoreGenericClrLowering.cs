@@ -11,7 +11,7 @@ using N = RustSharp.Semantics.SafeCoreHirNodeKind;
 namespace RustSharp.CodeGen.IL;
 
 /// <summary>Lowers closed generic HIR evidence to static methods and concrete CLR value layouts.</summary>
-public static class SafeCoreGenericClrLowering
+public static partial class SafeCoreGenericClrLowering
 {
     public const string MissingEntryPoint = "RSG2001";
     public const string InvalidLowering = "RSG2002";
@@ -39,7 +39,7 @@ public static class SafeCoreGenericClrLowering
         public Diagnostic Diagnostic { get; } = diagnostic;
     }
 
-    private sealed class Lowerer(SafeCoreGenericAnalysisProgram program, CancellationToken cancellationToken)
+    private sealed partial class Lowerer(SafeCoreGenericAnalysisProgram program, CancellationToken cancellationToken)
     {
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Dictionary<string, Method> methods = new(StringComparer.Ordinal);
@@ -49,6 +49,7 @@ public static class SafeCoreGenericClrLowering
         private readonly Dictionary<string, SafeCoreGenericNominalDefinition> nominalTypes =
             program.NominalTypes.ToDictionary(static value => value.Id, StringComparer.Ordinal);
         private int steps;
+        private bool IsCoreProfile => program.Profile == SafeCoreGenericAnalysis.CoreProfile;
         private SafeCoreHirResult Hir => program.Hir;
 
         private sealed record Method(SafeCoreGenericSpecialization Specialization, SafeCoreGenericFunctionDefinition Definition,
@@ -82,6 +83,8 @@ public static class SafeCoreGenericClrLowering
             }
             if (entryCount != 1)
                 throw new LoweringFailure(new(MissingEntryPoint, "Generic executable emission requires a root fn main() returning unit.", root.Span));
+            if (program.Profile == SafeCoreGenericAnalysis.CoreProfile)
+                IndexFunctionValues(program);
 
             var lowered = new List<ClrLirMethod>(ordered.Length);
             var spans = new List<TextSpan>(ordered.Length);
@@ -144,15 +147,21 @@ public static class SafeCoreGenericClrLowering
         {
             Step(node, depth);
             if (type.Equals(RustType.I32)) return ClrLirType.I32;
+            if (type.Equals(RustType.U32)) return ClrLirType.U32;
+            if (type.Equals(RustType.U64) || type.Equals(RustType.Usize)) return ClrLirType.U64;
             if (type.Equals(RustType.Bool)) return ClrLirType.Bool;
             if (type.Equals(RustType.Text)) return ClrLirType.Text;
+            if (type.Equals(RustType.OwnedText)) return ClrLirType.Text;
             if (type.Name == "$never") return ClrLirType.Void;
+            if (SafeCoreGenericAnalysis.IsSharedReceiverType(type))
+                return ClrLirType.ByReference(Map(type.Arguments[0], node, depth + 1));
             string key = TypeKey(type, node);
             if (mappedTypes.TryGetValue(key, out ClrLirType previous)) return previous;
             if (layouts.Count >= ClrLirLimits.MaximumValueTypes) Limit(node, "Too many closed generic value layouts.");
             if (!activeLayouts.Add(key)) Fail(node, "A closed value layout is recursively embedded in itself.");
             var fields = new List<ClrLirField>();
             if (type.Equals(RustType.Unit)) { }
+            else if (SafeCoreGenericAnalysis.IsFunctionValue(type)) fields.Add(new("id", ClrLirType.I32));
             else if (type.Name == "$tuple")
             {
                 if (type.Arguments.Length > ClrLirLimits.MaximumFields)
@@ -194,7 +203,7 @@ public static class SafeCoreGenericClrLowering
             }
             else Fail(node, "A closed nominal type has no checked field definition.");
             string name = "value_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
-            var layout = new ClrLirValueType(name, fields);
+            var layout = new ClrLirValueType(name, fields) { IsPublic = !SafeCoreGenericAnalysis.IsFunctionValue(type) };
             if (!layouts.TryAdd(name, layout)) Fail(node, "Conflicting closed value layout identities.");
             mappedTypes.Add(key, layout.Type);
             activeLayouts.Remove(key);
@@ -271,7 +280,7 @@ public static class SafeCoreGenericClrLowering
         private static void Fail(SafeCoreHirNode node, string message) =>
             throw new LoweringFailure(new(InvalidLowering, message, node.Span));
 
-        private sealed class BodyLowerer(Lowerer owner, Method method)
+        private sealed partial class BodyLowerer(Lowerer owner, Method method)
         {
             private readonly List<ClrLirLocal> locals = [];
             private readonly Dictionary<SafeCoreSymbol, int> bindings = [];
@@ -285,6 +294,8 @@ public static class SafeCoreGenericClrLowering
             public ClrLirMethod Run()
             {
                 Start(NewBlock());
+                if (method.IsEntry && owner.IsCoreProfile)
+                    Emit(new ClrLirInitializeUtf8Output());
                 int index = 0;
                 foreach (SafeCoreHirNode parameter in Parts(Declaration).Where(static value => value.Kind == N.Parameter))
                 {
@@ -351,11 +362,17 @@ public static class SafeCoreGenericClrLowering
                             EnumConstruct(node, node, [], depth);
                         else if (node.ReferencedSymbol is { } referenced && bindings.TryGetValue(referenced, out int bound))
                             Emit(new ClrLirLoadLocal(bound));
+                        else if (SafeCoreGenericAnalysis.IsFunctionValue(ValueType(node)))
+                            LoadFunctionValue(node);
                         else Emit(new ClrLirConstructValue(owner.Layout(ValueType(node), node)));
                         break;
                     case N.LiteralExpression:
                         if (node.Value is "true" or "false") Emit(new ClrLirLoadBoolean(node.Value == "true"));
-                        else Emit(new ClrLirLoadInt32(Integer(node, false)));
+                        else if (Type(node) == ClrLirType.Text && SyntaxTree.TryDecodeStringLiteral(node.Value!, out string literal))
+                            Emit(new ClrLirLoadString(literal));
+                        else if (Type(node) == ClrLirType.I32) Emit(new ClrLirLoadInt32(Integer(node, false)));
+                        else if (Type(node) == ClrLirType.U32) Emit(new ClrLirLoadUInt32(checked((uint)UnsignedInteger(node))));
+                        else Emit(new ClrLirLoadUInt64(UnsignedInteger(node)));
                         break;
                     case N.TupleExpression:
                         if (node.ChildIds.Count == 1 && !node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.HasTrailingComma))
@@ -370,12 +387,19 @@ public static class SafeCoreGenericClrLowering
                         Unary(node, depth); break;
                     case N.BinaryExpression:
                         Binary(node, depth); break;
+                    case N.CastExpression:
+                        SafeCoreHirNode source = Child(node, 0);
+                        Expression(source, depth + 1);
+                        if (current is not null) Emit(new ClrLirIntegerCast(Type(source), Type(node)));
+                        break;
                     case N.IfExpression:
                         Conditional(node, depth); break;
                     case N.CallExpression:
                         Call(node, depth); break;
                     case N.MatchExpression:
                         Match(node, depth); break;
+                    case N.TryExpression:
+                        TryExpression(node, depth); break;
                     case N.PrintExpression:
                         Print(node, depth); break;
                     default: Fail(node, "This checked HIR operation has no closed CLR lowering."); break;
@@ -433,15 +457,20 @@ public static class SafeCoreGenericClrLowering
                     evaluated.Add(Evaluate(value, depth + 1));
                     if (current is null) return;
                 }
-                ClrLirValueType layout = owner.Layout(ValueType(node), node);
+                EmitEnum(owner.Layout(ValueType(node), node), nominal, variantIndex, evaluated);
+            }
+
+            private void EmitEnum(ClrLirValueType layout, SafeCoreGenericNominalDefinition nominal,
+                int variantIndex, IReadOnlyList<int> payload)
+            {
                 int payloadOffset = owner.EnumPayloadOffset(nominal, variantIndex);
                 Emit(new ClrLirLoadInt32(variantIndex));
                 for (int index = 1; index < layout.Fields.Length; index++)
                 {
                     int payloadIndex = index - payloadOffset;
-                    if (payloadIndex >= 0 && payloadIndex < evaluated.Count)
+                    if (payloadIndex >= 0 && payloadIndex < payload.Count)
                     {
-                        Emit(new ClrLirLoadLocal(evaluated[payloadIndex]));
+                        Emit(new ClrLirLoadLocal(payload[payloadIndex]));
                     }
                     else
                     {
@@ -449,6 +478,47 @@ public static class SafeCoreGenericClrLowering
                     }
                 }
                 Emit(new ClrLirConstructValue(layout));
+            }
+
+            private void TryExpression(SafeCoreHirNode node, int depth)
+            {
+                SafeCoreHirNode operand = Child(node, 0);
+                int value = Evaluate(operand, depth + 1);
+                if (current is null) return;
+
+                RustType source = ValueType(operand);
+                RustType destination = method.Specialization.PlannedSignature.ReturnType;
+                SafeCoreGenericNominalDefinition nominal = owner.nominalTypes[source.Name];
+                bool isResult = source.Arguments.Length == 2;
+                string successName = isResult ? "Ok" : "Some";
+                int success = nominal.Variants[0].Name == successName ? 0 : 1;
+                int failure = 1 - success;
+                ClrLirValueType input = owner.Layout(source, operand);
+                Block continuation = NewBlock();
+                Block residual = NewBlock();
+                Emit(new ClrLirLoadLocal(value));
+                Emit(new ClrLirReadField(input, 0));
+                Emit(new ClrLirLoadInt32(success));
+                Emit(new ClrLirBinary(ClrLirBinaryOperator.Equal, ClrLirType.I32));
+                Emit(new ClrLirBranchTrue(continuation.Label));
+                Terminate(new ClrLirBranch(residual.Label));
+                Start(residual);
+                IReadOnlyList<int> payload = [];
+                if (isResult)
+                {
+                    int slot = owner.EnumPayloadOffset(nominal, failure);
+                    int error = Local(input.Fields[slot].Type);
+                    Emit(new ClrLirLoadLocal(value));
+                    Emit(new ClrLirReadField(input, slot));
+                    Emit(new ClrLirStoreLocal(error));
+                    payload = [error];
+                }
+                EmitEnum(owner.Layout(destination, node), nominal, failure, payload);
+                Return();
+
+                Start(continuation);
+                Emit(new ClrLirLoadLocal(value));
+                Emit(new ClrLirReadField(input, owner.EnumPayloadOffset(nominal, success)));
             }
 
             private void EmitDefault(ClrLirType type)
@@ -468,11 +538,14 @@ public static class SafeCoreGenericClrLowering
                 SafeCoreHirNode scrutinee = Child(node, 0);
                 int scrutineeLocal = Evaluate(scrutinee, depth + 1);
                 if (current is null) return;
-                ClrLirValueType layout = owner.Layout(ValueType(scrutinee), scrutinee);
+                RustType scrutineeType = ValueType(scrutinee);
+                bool sharedReceiver = SafeCoreGenericAnalysis.IsSharedReceiverType(scrutineeType);
+                ClrLirValueType layout = owner.Layout(sharedReceiver ? scrutineeType.Arguments[0] : scrutineeType, scrutinee);
                 if (layout.Fields.Length < 1 || layout.Fields[0].Type != ClrLirType.I32)
                     Fail(node, "A generic enum match requires an i32 discriminant field.");
                 int resultLocal = Local(Type(node));
                 Block join = NewBlock();
+                bool reachesJoin = false;
                 for (int index = 1; index < node.ChildIds.Count; index++)
                 {
                     SafeCoreHirNode arm = Child(node, index);
@@ -492,7 +565,7 @@ public static class SafeCoreGenericClrLowering
                     }
                     bool last = index == node.ChildIds.Count - 1;
                     Block armBlock = NewBlock();
-                    Block next = NewBlock();
+                    Block? next = wildcard ? null : NewBlock();
                     if (wildcard)
                     {
                         Terminate(new ClrLirBranch(armBlock.Label));
@@ -500,11 +573,16 @@ public static class SafeCoreGenericClrLowering
                     else
                     {
                         Emit(new ClrLirLoadLocal(scrutineeLocal));
-                        Emit(new ClrLirReadField(layout, 0));
+                        if (sharedReceiver)
+                        {
+                            Emit(new ClrLirFieldAddress(layout, 0));
+                            Emit(new ClrLirLoadIndirect(ClrLirType.I32));
+                        }
+                        else Emit(new ClrLirReadField(layout, 0));
                         Emit(new ClrLirLoadInt32(variantIndex));
                         Emit(new ClrLirBinary(ClrLirBinaryOperator.Equal, ClrLirType.I32));
                         Emit(new ClrLirBranchTrue(armBlock.Label));
-                        Terminate(new ClrLirBranch(next.Label));
+                        Terminate(new ClrLirBranch(next!.Label));
                     }
                     Start(armBlock);
                     if (!wildcard && variant!.Fields.Length != 0)
@@ -529,6 +607,7 @@ public static class SafeCoreGenericClrLowering
                         if (current is not null)
                         {
                             Block bodyBlock = NewBlock();
+                            next ??= NewBlock();
                             Emit(new ClrLirBranchTrue(bodyBlock.Label));
                             Terminate(new ClrLirBranch(next.Label));
                             Start(bodyBlock);
@@ -540,15 +619,19 @@ public static class SafeCoreGenericClrLowering
                     {
                         Emit(new ClrLirStoreLocal(resultLocal));
                         Terminate(new ClrLirBranch(join.Label));
+                        reachesJoin = true;
                     }
+                    if (next is null) break;
                     Start(next);
                     if (last)
                     {
                         EmitDefault(Type(node));
                         Emit(new ClrLirStoreLocal(resultLocal));
                         Terminate(new ClrLirBranch(join.Label));
+                        reachesJoin = true;
                     }
                 }
+                if (!reachesJoin) return;
                 Start(join);
                 Emit(new ClrLirLoadLocal(resultLocal));
             }
@@ -582,6 +665,8 @@ public static class SafeCoreGenericClrLowering
                 {
                     Emit(new ClrLirLoadLocal(operand));
                     if (Type(node) == ClrLirType.Bool) Emit(new ClrLirLoadBoolean(true));
+                    else if (Type(node) == ClrLirType.U32) Emit(new ClrLirLoadUInt32(uint.MaxValue));
+                    else if (Type(node) == ClrLirType.U64) Emit(new ClrLirLoadUInt64(ulong.MaxValue));
                     else Emit(new ClrLirLoadInt32(-1));
                     Emit(new ClrLirBinary(ClrLirBinaryOperator.ExclusiveOr, Type(node)));
                 }
@@ -617,6 +702,8 @@ public static class SafeCoreGenericClrLowering
                     "+" => ClrLirBinaryOperator.AddChecked, "-" => ClrLirBinaryOperator.SubtractChecked,
                     "*" => ClrLirBinaryOperator.MultiplyChecked, "==" or "!=" => ClrLirBinaryOperator.Equal,
                     "<" or ">=" => ClrLirBinaryOperator.LessThan, ">" or "<=" => ClrLirBinaryOperator.GreaterThan,
+                    "/" => ClrLirBinaryOperator.Divide, "%" => ClrLirBinaryOperator.Remainder,
+                    "^" => ClrLirBinaryOperator.ExclusiveOr, "&" => ClrLirBinaryOperator.And, "|" => ClrLirBinaryOperator.Or,
                     _ => throw new LoweringFailure(new(InvalidLowering, "Unsupported checked binary operator.", node.Span)),
                 }, Type(Child(node, 0))));
                 if (node.Value is "!=" or "<=" or ">=")
@@ -648,16 +735,29 @@ public static class SafeCoreGenericClrLowering
                     return;
                 }
                 if (!method.Specialization.Calls.TryGetValue(node.Id, out GenericFunctionInstance? instance))
-                { Construct(node, Parts(node).Skip(1), depth); return; }
+                {
+                    if (method.Specialization.Types.TryGetValue(callee.Id, out RustType? signature) &&
+                        SafeCoreGenericAnalysis.IsFunctionValue(signature))
+                        CallFunctionValue(node, callee, signature, depth);
+                    else if (callee.Kind == N.MemberExpression)
+                        Expression(Child(callee, 0), depth + 1);
+                    else Construct(node, Parts(node).Skip(1), depth);
+                    return;
+                }
                 if (!owner.methods.TryGetValue(owner.InstanceKey(instance, node), out Method? target))
                     Fail(node, "A static call has no reachable closed method instance.");
-                var arguments = new List<int>();
-                foreach (SafeCoreHirNode argument in Parts(node).Skip(1))
+                var arguments = new List<(int Local, bool Borrow)>();
+                IEnumerable<SafeCoreHirNode> inputs = Parts(node).Skip(1);
+                if (callee.Kind == N.MemberExpression) inputs = inputs.Prepend(Child(callee, 0));
+                foreach (SafeCoreHirNode argument in inputs)
                 {
-                    arguments.Add(Evaluate(argument, depth + 1));
+                    bool borrow = SafeCoreGenericAnalysis.IsSharedReceiverType(target!.Specialization.PlannedSignature.ParameterTypes[arguments.Count]);
+                    int local = borrow ? BorrowReceiver(argument, depth + 1) : Evaluate(argument, depth + 1);
                     if (current is null) return;
+                    arguments.Add((local, borrow));
                 }
-                foreach (int argument in arguments) Emit(new ClrLirLoadLocal(argument));
+                foreach ((int local, bool borrow) in arguments)
+                    Emit(borrow ? new ClrLirLoadLocalAddress(local) : new ClrLirLoadLocal(local));
                 Emit(new ClrLirCall(new(target!.Name, ReturnType(target),
                     target.Specialization.PlannedSignature.ParameterTypes.Select(type => owner.Map(type, node)))));
                 if (target.IsEntry) Unit();
@@ -666,6 +766,14 @@ public static class SafeCoreGenericClrLowering
                     Block unreachable = NewBlock();
                     Terminate(new ClrLirBranch(unreachable.Label)); Start(unreachable); Terminate(new ClrLirBranch(unreachable.Label));
                 }
+            }
+
+            private int BorrowReceiver(SafeCoreHirNode argument, int depth)
+            {
+                if (argument.Kind == N.UnaryExpression && argument.Value == "&") argument = Child(argument, 0);
+                if (argument.Kind == N.NameExpression && argument.ReferencedSymbol is { } symbol &&
+                    bindings.TryGetValue(symbol, out int local)) return local;
+                return Evaluate(argument, depth);
             }
 
             private void Print(SafeCoreHirNode node, int depth)
@@ -681,6 +789,8 @@ public static class SafeCoreGenericClrLowering
                     Expression(value, depth + 1);
                     if (current is null) return;
                     if (Type(value) == ClrLirType.I32) Emit(new ClrLirFormatInt32());
+                    else if (Type(value).Kind is ClrLirTypeKind.U32 or ClrLirTypeKind.U64)
+                        Emit(new ClrLirFormatUnsigned(Type(value)));
                     else if (Type(value) == ClrLirType.Bool)
                     {
                         Block whenTrue = NewBlock(); Block whenFalse = NewBlock(); Block join = NewBlock();
@@ -688,7 +798,14 @@ public static class SafeCoreGenericClrLowering
                         Start(whenTrue); Emit(new ClrLirLoadString("true")); Terminate(new ClrLirBranch(join.Label));
                         Start(whenFalse); Emit(new ClrLirLoadString("false")); Terminate(new ClrLirBranch(join.Label)); Start(join);
                     }
-                    else Fail(value, "A checked print value has unsupported CLR formatting.");
+                    else if (Type(value) != ClrLirType.Text)
+                        Fail(value, "A checked print value has unsupported CLR formatting.");
+                }
+                if (node.Value == "format")
+                {
+                    Emit(new ClrLirOwnFormattedText(Local(ClrLirType.Text),
+                        SafeCoreGenericAnalysis.CoreFormattingMaximumUtf8Bytes));
+                    return;
                 }
                 Emit(new ClrLirCall(new("Console.WriteLine", ClrLirType.Void, [ClrLirType.Text])));
                 Unit();
@@ -713,6 +830,23 @@ public static class SafeCoreGenericClrLowering
                     if (value > (negative ? 2147483648L : int.MaxValue)) Fail(node, "Checked integer is outside i32 range.");
                 }
                 return (int)(negative ? -value : value);
+            }
+
+            private ulong UnsignedInteger(SafeCoreHirNode node)
+            {
+                string text = node.Value!;
+                string typeName = ValueType(node).Name;
+                if (text.EndsWith(typeName, StringComparison.Ordinal)) text = text[..^typeName.Length];
+                text = text.Replace("_", string.Empty, StringComparison.Ordinal);
+                int radix = 10;
+                if (text.StartsWith("0x", StringComparison.Ordinal)) { radix = 16; text = text[2..]; }
+                else if (text.StartsWith("0o", StringComparison.Ordinal)) { radix = 8; text = text[2..]; }
+                else if (text.StartsWith("0b", StringComparison.Ordinal)) { radix = 2; text = text[2..]; }
+                try { return Convert.ToUInt64(text, radix); }
+                catch (Exception error) when (error is FormatException or OverflowException)
+                {
+                    throw new LoweringFailure(new(InvalidLowering, "Invalid checked unsigned integer literal.", node.Span));
+                }
             }
 
             private int Evaluate(SafeCoreHirNode node, int depth)

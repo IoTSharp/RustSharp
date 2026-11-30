@@ -97,6 +97,11 @@ public enum SafeCoreHirNodeKind
     Implementation,
     TraitBound,
     RangeExpression,
+    TryExpression,
+    TraitMethod,
+    QualifiedTraitMethod,
+    AssociatedType,
+    QualifiedAssociatedType,
 }
 
 /// <summary>Compact properties whose meaning is determined by a HIR node kind.</summary>
@@ -127,6 +132,8 @@ public enum SafeCoreHirNodeModifiers
     HasGenericArguments = 1 << 20,
     InherentImplementation = 1 << 21,
     InherentAssociatedFunction = 1 << 22,
+    InherentValueReceiver = 1 << 23,
+    InherentSharedReceiver = 1 << 24,
 }
 
 /// <summary>

@@ -94,7 +94,7 @@ public static partial class ClrLirAssemblyEmitter
                 }
                 il.OpCode(unbox ? ILOpCode.Unbox_any : ILOpCode.Box);
                 il.Token(fieldType.Kind == ClrLirTypeKind.Value ? valueTypes[fieldType.Name!] :
-                    ClrLirEmitter.PrimitiveTypeHandle(metadata, fieldType == ClrLirType.Bool ? "Boolean" : "Int32"));
+                    ClrLirEmitter.PrimitiveTypeHandle(metadata, fieldType.Kind));
             }
         }
     }

@@ -12,15 +12,29 @@ impl<T> Option<T> {
         Option::Some(value)
     }
 
-    pub fn is_some(value: Option<T>) -> bool {
-        match value {
+    pub fn is_some(&self) -> bool {
+        match self {
             Option::Some(_) => true,
             Option::None => false,
         }
     }
 
-    pub fn unwrap_or(value: Option<T>, fallback: T) -> T {
-        match value {
+    pub fn map<U>(self, mapper: fn(T) -> U) -> Option<U> {
+        match self {
+            Option::Some(item) => Option::Some(mapper(item)),
+            Option::None => Option::None,
+        }
+    }
+
+    pub fn and_then<U>(self, mapper: fn(T) -> Option<U>) -> Option<U> {
+        match self {
+            Option::Some(item) => mapper(item),
+            Option::None => Option::None,
+        }
+    }
+
+    pub fn unwrap_or(self, fallback: T) -> T {
+        match self {
             Option::Some(item) => item,
             Option::None => fallback,
         }
@@ -36,7 +50,7 @@ pub fn some<T>(value: T) -> Option<T> {
 }
 
 pub fn is_some<T>(value: Option<T>) -> bool {
-    Option::is_some(value)
+    value.is_some()
 }
 
 pub fn unwrap_or<T>(value: Option<T>, fallback: T) -> T {

@@ -50,7 +50,10 @@ public sealed record BoundedProcessRequest(
     IReadOnlyList<string> Arguments,
     string WorkingDirectory,
     TimeSpan Timeout,
-    Action<BoundedProcessStarted>? OnStarted = null);
+    Action<BoundedProcessStarted>? OnStarted = null)
+{
+    public System.Text.Encoding? StandardOutputEncoding { get; init; }
+}
 
 public sealed record BoundedProcessResult(
     BoundedProcessStarted StartedProcess,
@@ -145,6 +148,7 @@ public sealed class BoundedProcessRunner
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = request.StandardOutputEncoding,
             CreateNoWindow = true,
         };
 

@@ -190,11 +190,14 @@ public static partial class SafeCoreSyntax
 
         private SafeCoreExpressionSyntax? ParsePrefixExpression(bool allowStructLiteral = true, bool allowLet = false)
         {
-            if (At("println") && NextTextIs("!"))
+            if ((At("println") || At("format")) && NextTextIs("!"))
             {
                 RustToken start = Consume()!; Consume();
                 SafeCoreCallExpressionSyntax? arguments = ParseCallExpression(NewNode(new SafeCoreNameExpressionSyntax(start.Text, start.Span)));
-                return arguments is null ? null : NewNode(new SafeCorePrintExpressionSyntax(arguments.Arguments, arguments.Span));
+                return arguments is null ? null : NewNode(new SafeCorePrintExpressionSyntax(arguments.Arguments, arguments.Span)
+                {
+                    ReturnsText = start.Text == "format",
+                });
             }
             if (At("if")) return ParseIfExpression();
             if (At("match")) return ParseMatchExpression();

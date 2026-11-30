@@ -174,6 +174,7 @@ public static class SafeCoreHirLowering
         private readonly string _sourcePath;
         private readonly SafeCoreNameResolutionResult _resolution;
         private readonly SafeCoreHirLoweringOptions _options;
+        private SafeCoreSymbol? _traitSlotOwner;
         private readonly long _startedAt = Stopwatch.GetTimestamp();
         private readonly List<NodeBuilder> _nodes = [];
         private readonly List<Diagnostic> _diagnostics = [];
@@ -389,10 +390,12 @@ public static class SafeCoreHirLowering
             finally { Exit(); }
         }
 
-        private int LowerFunction(SafeCoreFunctionSyntax syntax, bool inherent = false)
+        private int LowerFunction(SafeCoreFunctionSyntax syntax, bool inherent = false, SafeCoreReceiverSyntax? receiver = null)
         {
             SafeCoreHirNodeModifiers functionFlags = VisibilityFlag(syntax.IsPublic);
             if (inherent) functionFlags |= SafeCoreHirNodeModifiers.InherentAssociatedFunction;
+            if (receiver is not null) functionFlags |= receiver.IsByReference
+                ? SafeCoreHirNodeModifiers.InherentSharedReceiver : SafeCoreHirNodeModifiers.InherentValueReceiver;
             if (syntax.IsConst)
             {
                 functionFlags |= SafeCoreHirNodeModifiers.ConstFunction;
@@ -445,9 +448,39 @@ public static class SafeCoreHirLowering
             {
                 LowerAttributes(syntax.Attributes, node);
                 LowerAttributes(syntax.InnerAttributes, node);
+                foreach (SafeCoreTypeBoundSyntax bound in syntax.Bounds)
+                {
+                    if (!Step(bound.Span)) return node.Id;
+                    AddChild(node, LowerTraitBound(null, ((SafeCoreTraitBoundSyntax)bound).Type, bound.Span));
+                }
+                foreach (SafeCoreAssociatedFunctionSyntax method in syntax.Items.OfType<SafeCoreAssociatedFunctionSyntax>())
+                    AddChild(node, LowerTraitMethod(method, node.DeclaredSymbol!));
+                foreach (SafeCoreAssociatedTypeSyntax associatedType in syntax.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                    AddChild(node, LowerAssociatedType(associatedType));
                 return node.Id;
             }
             finally { Exit(); }
+        }
+
+        private int LowerTraitMethod(SafeCoreAssociatedFunctionSyntax syntax, SafeCoreSymbol trait)
+        {
+            if (!TryCreateNode(SafeCoreHirNodeKind.TraitMethod, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Name), declaredSymbol: FindDeclaration(syntax.Span, SafeCoreSymbolKind.Function, syntax.Name)))
+                return -1;
+            _traitSlotOwner = trait;
+            try
+            {
+                foreach (SafeCoreParameterSyntax parameter in syntax.Parameters)
+                {
+                    if (!Step(parameter.Span)) return node.Id;
+                    AddChild(node, LowerType(parameter.Type, requireBinding: true));
+                }
+                AddChild(node, syntax.ReturnType is null
+                    ? LowerLeaf(SafeCoreHirNodeKind.UnitType, new TextSpan(syntax.Span.End, 0))
+                    : LowerType(syntax.ReturnType, requireBinding: true));
+                return node.Id;
+            }
+            finally { _traitSlotOwner = null; Exit(); }
         }
 
         private int LowerImplementation(SafeCoreImplSyntax syntax)
@@ -461,10 +494,13 @@ public static class SafeCoreHirLowering
                 LowerAttributes(syntax.InnerAttributes, node);
                 if (inherent)
                 {
-                    foreach (SafeCoreFunctionSyntax method in methods!)
+                    for (int index = 0; index < methods!.Count; index++)
                     {
+                        SafeCoreFunctionSyntax method = methods[index];
                         if (!Step(method.Span)) return node.Id;
-                        AddChild(node, LowerFunction(method, inherent: true));
+                        var original = (SafeCoreAssociatedFunctionSyntax)syntax.Items[index];
+                        AddChild(node, LowerFunction(method, inherent: true,
+                            receiver: original.Parameters.Count != 0 ? original.Parameters[0].Receiver : null));
                     }
                     return node.Id;
                 }
@@ -482,11 +518,21 @@ public static class SafeCoreHirLowering
                     AddChild(node, LowerType(syntax.SelfType, requireBinding: true));
                 }
                 LowerWhereBounds(syntax.WhereClause, node);
+                foreach (SafeCoreAssociatedTypeSyntax associatedType in syntax.Items.OfType<SafeCoreAssociatedTypeSyntax>())
+                    AddChild(node, LowerAssociatedType(associatedType));
                 if (isDrop &&
                     syntax.Items.Count == 1 && syntax.Items[0] is SafeCoreAssociatedFunctionSyntax associated &&
                     associated.Name == "drop" && associated.Body is not null)
                 {
                     AddChild(node, LowerFunction(NormalizeDropMethod(syntax, associated)));
+                }
+                else if (_resolution.TraitImplementationFunctions.TryGetValue(syntax.Span, out IReadOnlyList<SafeCoreFunctionSyntax>? traitMethods))
+                {
+                    foreach (SafeCoreFunctionSyntax method in traitMethods)
+                    {
+                        if (!Step(method.Span)) return node.Id;
+                        AddChild(node, LowerFunction(method));
+                    }
                 }
                 return node.Id;
             }
@@ -1176,6 +1222,8 @@ public static class SafeCoreHirLowering
         private int LowerExpression(SafeCoreExpressionSyntax syntax) => syntax switch
         {
             SafeCoreNameExpressionSyntax name => LowerNameExpression(name),
+            SafeCoreQualifiedNameExpressionSyntax qualified when _options.NameResolution.EnableInherentAssociatedFunctions =>
+                LowerQualifiedTraitMethod(qualified),
             SafeCoreLiteralExpressionSyntax literal => LowerLeaf(
                 SafeCoreHirNodeKind.LiteralExpression,
                 literal.Span,
@@ -1202,6 +1250,8 @@ public static class SafeCoreHirLowering
                 SafeCoreHirNodeKind.ContinueExpression, result.Span, result.Label),
             SafeCoreReturnExpressionSyntax result => LowerControlExpression(
                 SafeCoreHirNodeKind.ReturnExpression, result.Span, null, result.Value),
+            SafeCoreTryExpressionSyntax attempt when _options.NameResolution.EnableInherentAssociatedFunctions =>
+                LowerControlExpression(SafeCoreHirNodeKind.TryExpression, attempt.Span, null, attempt.Operand),
             SafeCoreClosureExpressionSyntax closure => LowerClosure(closure),
             SafeCoreMatchExpressionSyntax match => LowerMatch(match),
             SafeCoreConstBlockExpressionSyntax block => LowerConstBlock(block),
@@ -1216,6 +1266,19 @@ public static class SafeCoreHirLowering
             {
                 if (_options.NameResolution.EnableGenericExtensions)
                     LowerExpressionTypeArguments(syntax, node);
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
+
+        private int LowerQualifiedTraitMethod(SafeCoreQualifiedNameExpressionSyntax syntax)
+        {
+            if (!TryCreateNode(SafeCoreHirNodeKind.QualifiedTraitMethod, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Path.Path))) return -1;
+            try
+            {
+                AddChild(node, LowerType(syntax.SelfType, requireBinding: true));
+                AddChild(node, LowerType(syntax.TraitType!, requireBinding: true));
                 return node.Id;
             }
             finally { Exit(); }
@@ -1275,10 +1338,16 @@ public static class SafeCoreHirLowering
         private int LowerMember(SafeCoreMemberExpressionSyntax syntax)
         {
             if (!TryCreateNode(SafeCoreHirNodeKind.MemberExpression, syntax.Span, out NodeBuilder? node,
-                _options.NameResolution.EnableGenericExtensions ? CanonicalGenericField(syntax.Member) : syntax.Member)) return -1;
+                _options.NameResolution.EnableGenericExtensions ? CanonicalGenericField(syntax.Member) : syntax.Member,
+                flags: syntax.HasGenericArguments ? SafeCoreHirNodeModifiers.HasGenericArguments : SafeCoreHirNodeModifiers.None)) return -1;
             try
             {
                 AddChild(node, LowerExpression(syntax.Target));
+                foreach (SafeCoreGenericArgumentSyntax argument in syntax.GenericArguments)
+                {
+                    if (!Step(argument.Span)) break;
+                    AddChild(node, LowerType(((SafeCoreTypeArgumentSyntax)argument).Type, requireBinding: true));
+                }
                 return node.Id;
             }
             finally { Exit(); }
@@ -1406,7 +1475,8 @@ public static class SafeCoreHirLowering
 
         private int LowerPrint(SafeCorePrintExpressionSyntax syntax)
         {
-            if (!TryCreateNode(SafeCoreHirNodeKind.PrintExpression, syntax.Span, out NodeBuilder? node))
+            if (!TryCreateNode(SafeCoreHirNodeKind.PrintExpression, syntax.Span, out NodeBuilder? node,
+                    value: syntax.ReturnsText ? "format" : null))
             {
                 return -1;
             }
@@ -1567,6 +1637,13 @@ public static class SafeCoreHirLowering
 
         private int LowerType(SafeCoreTypeSyntax syntax, bool requireBinding) => syntax switch
         {
+            SafeCorePathTypeSyntax { IsAbsolute: false, Segments:
+                [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false }] } self
+                when _traitSlotOwner is not null => LowerLeaf(SafeCoreHirNodeKind.PathType, self.Span, "$trait_self"),
+            SafeCorePathTypeSyntax { IsAbsolute: false, Segments:
+                [{ Name: "Self", HasGenericArguments: false, HasFunctionArguments: false },
+                    { HasGenericArguments: false, HasFunctionArguments: false }] } self
+                when _traitSlotOwner is not null => LowerTraitSlotProjection(self, _traitSlotOwner),
             SafeCorePathTypeSyntax path => LowerPathType(path, requireBinding),
             SafeCoreReferenceTypeSyntax reference => LowerReferenceType(reference, requireBinding),
             SafeCoreTupleTypeSyntax tuple => LowerTupleType(tuple, requireBinding),
@@ -1575,9 +1652,50 @@ public static class SafeCoreHirLowering
             SafeCoreUnitTypeSyntax unit => LowerLeaf(SafeCoreHirNodeKind.UnitType, unit.Span),
             SafeCoreNeverTypeSyntax never => LowerLeaf(SafeCoreHirNodeKind.NeverType, never.Span),
             SafeCoreFunctionTypeSyntax function => LowerFunctionType(function, requireBinding),
+            SafeCoreQualifiedPathTypeSyntax projection => LowerQualifiedAssociatedType(projection, requireBinding),
             SafeCoreInferredTypeSyntax inferred => LowerLeaf(SafeCoreHirNodeKind.InferredType, inferred.Span),
             _ => Unsupported(syntax.Span, "type"),
         };
+
+        private int LowerTraitSlotProjection(SafeCorePathTypeSyntax syntax, SafeCoreSymbol trait)
+        {
+            if (!TryCreateNode(SafeCoreHirNodeKind.QualifiedAssociatedType, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Segments[1].Name))) return -1;
+            try
+            {
+                AddChild(node, LowerLeaf(SafeCoreHirNodeKind.PathType, syntax.Segments[0].Span, "$trait_self"));
+                AddChild(node, LowerLeaf(SafeCoreHirNodeKind.PathType, syntax.Segments[0].Span,
+                    trait.Name, referencedSymbol: trait));
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
+
+        private int LowerAssociatedType(SafeCoreAssociatedTypeSyntax syntax)
+        {
+            if (!TryCreateNode(SafeCoreHirNodeKind.AssociatedType, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Name))) return -1;
+            try
+            {
+                if (syntax.Type is { } type) AddChild(node, LowerType(type, requireBinding: true));
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
+
+        private int LowerQualifiedAssociatedType(SafeCoreQualifiedPathTypeSyntax syntax, bool requireBinding)
+        {
+            if (syntax.Trait is null || syntax.Segments.Count != 1) return Unsupported(syntax.Span, "associated type projection");
+            if (!TryCreateNode(SafeCoreHirNodeKind.QualifiedAssociatedType, syntax.Span, out NodeBuilder? node,
+                CanonicalGenericField(syntax.Segments[0].Name))) return -1;
+            try
+            {
+                AddChild(node, LowerType(syntax.SelfType, requireBinding));
+                AddChild(node, LowerType(syntax.Trait, requireBinding));
+                return node.Id;
+            }
+            finally { Exit(); }
+        }
 
         private int LowerFunctionType(SafeCoreFunctionTypeSyntax syntax, bool requireBinding)
         {
@@ -1598,8 +1716,10 @@ public static class SafeCoreHirLowering
         {
             string path = string.Join("::", syntax.Segments.Select(static segment => segment.Name));
             bool isPrimitive = syntax.Segments.Count == 1 && PrimitiveTypeNames.Contains(path);
+            bool allowFormattingString = _options.NameResolution.EnableCoreFormatting && !syntax.IsAbsolute &&
+                syntax.Segments.Count == 1 && path == "String";
             SafeCoreSymbol? reference = requireBinding && !isPrimitive
-                ? FindReference(path, syntax.Span)
+                ? FindReference(path, syntax.Span, allowFormattingString)
                 : null;
             if (!TryCreateNode(
                     SafeCoreHirNodeKind.PathType,
@@ -1908,7 +2028,7 @@ public static class SafeCoreHirLowering
             return null;
         }
 
-        private SafeCoreSymbol? FindReference(string path, TextSpan span)
+        private SafeCoreSymbol? FindReference(string path, TextSpan span, bool allowBuiltIn = false)
         {
             if (!Step(span))
             {
@@ -1919,12 +2039,12 @@ public static class SafeCoreHirLowering
             if (_references.TryGetValue(key, out List<SafeCorePathResolution>? candidates) &&
                 candidates.Count > 0 &&
                 candidates[0].Status == SafeCoreNameResolutionStatus.Resolved &&
-                candidates[0].Symbol is not null)
+                (candidates[0].Symbol is not null || allowBuiltIn))
             {
                 // A normalized receiver reuses the impl target's source span.
                 // Multiple resolutions are valid only if every occurrence binds
                 // to exactly the same symbol; never guess by an unqualified name.
-                SafeCoreSymbol symbol = candidates[0].Symbol!;
+                SafeCoreSymbol? symbol = candidates[0].Symbol;
                 bool consistent = true;
                 for (int index = 1; index < candidates.Count; index++)
                 {

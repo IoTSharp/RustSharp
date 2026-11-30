@@ -255,7 +255,8 @@ internal static class Program
                 Console.WriteLine($"Native AOT executable: {publish.ExecutablePath}");
                 execution = new(publish.ExecutablePath!, [], nativeDirectory, timeout, WriteStartedProcess);
             }
-            BoundedProcessResult process = await runner.RunAsync(execution, cancellationToken).ConfigureAwait(false);
+            BoundedProcessResult process = await runner.RunAsync(execution with { StandardOutputEncoding = System.Text.Encoding.UTF8 },
+                cancellationToken).ConfigureAwait(false);
             WriteProcessOutput(process);
             cancellationToken.ThrowIfCancellationRequested();
             if (!process.Succeeded || !HasCompleteProcessOutput(process) ||
