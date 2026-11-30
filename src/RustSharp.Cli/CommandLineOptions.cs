@@ -7,6 +7,7 @@ internal enum CommandKind
     Check,
     Compile,
     Run,
+    Test,
     Publish,
 }
 

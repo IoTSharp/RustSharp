@@ -42,6 +42,7 @@ internal static class Program
                 CommandKind.Check => Check(options, cancellation.Token),
                 CommandKind.Compile => Compile(options, cancellation.Token),
                 CommandKind.Run => await RunAsync(options, cancellation.Token).ConfigureAwait(false),
+                CommandKind.Test => await TestAsync(options, cancellation.Token).ConfigureAwait(false),
                 CommandKind.Publish => await PublishAsync(options, cancellation.Token).ConfigureAwait(false),
                 _ => 2,
             };
@@ -159,6 +160,94 @@ internal static class Program
         return processResult.Succeeded ? 0 : 1;
     }
 
+    private static async Task<int> TestAsync(CommandLineOptions options, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            return await RunCargoTestsAsync(options, timeout, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            Console.Error.WriteLine("rsc: Cargo integration test deadline exceeded.");
+            return 1;
+        }
+    }
+
+    private static async Task<int> RunCargoTestsAsync(CommandLineOptions options, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        string manifestPath = Path.GetFullPath(options.SourcePath!);
+        CargoWorkspaceResult workspace = CargoWorkspace.LoadTests(manifestPath, cancellationToken);
+        if (!workspace.IsSuccessful)
+        {
+            WriteDiagnostics(manifestPath, workspace.Diagnostics);
+            return 1;
+        }
+
+        CargoPackage? package = workspace.RootPackageOrNull;
+        CargoTarget[] tests = package?.Targets.Where(static target => target.Kind == CargoTargetKind.Test).ToArray() ?? [];
+        if (tests.Length == 0)
+        {
+            Console.Error.WriteLine("rsc: the root Cargo package must declare at least one [[test]] target.");
+            return 1;
+        }
+
+        string outputDirectory = options.OutputPath is null
+            ? Path.Combine(Path.GetDirectoryName(manifestPath)!, "artifacts", "test")
+            : Path.GetFullPath(options.OutputPath);
+        var runner = new BoundedProcessRunner();
+        foreach (CargoTarget test in tests)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string expectedPath = Path.ChangeExtension(test.SourcePath, ".stdout");
+            string expected;
+            try
+            {
+                const int maximumExpectedBytes = 1_048_576;
+                using var stream = new FileStream(expectedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (stream.Length > maximumExpectedBytes)
+                    throw new IOException($"Expected stdout exceeds {maximumExpectedBytes} bytes.");
+                var bytes = new byte[(int)stream.Length];
+                await stream.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                if (stream.ReadByte() != -1)
+                    throw new IOException("Expected stdout changed while it was read.");
+                expected = new System.Text.UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.DecoderFallbackException)
+            {
+                Console.Error.WriteLine($"rsc: cannot read expected stdout '{expectedPath}': {exception.Message}");
+                return 1;
+            }
+
+            string output = Path.Combine(outputDirectory, test.Name + ".dll");
+            CompilationResult result = CompilerDriver.CompileCargoTest(workspace, test.Name, output, cancellationToken);
+            if (!result.Success)
+            {
+                WriteDiagnostics(test.SourcePath, result.Diagnostics);
+                return 1;
+            }
+
+            WriteCompilationOutput(result.Output!);
+            BoundedProcessResult process = await runner.RunAsync(new BoundedProcessRequest("dotnet", [result.Output!.AssemblyPath],
+                outputDirectory, timeout, WriteStartedProcess), cancellationToken).ConfigureAwait(false);
+            WriteProcessOutput(process);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!process.Succeeded || process.OutputTruncated || process.OutputReadLimitReached ||
+                process.OutputReadTimedOut || process.OutputDrainTimedOut || process.ProcessTreeCleanupIncomplete ||
+                NormalizeTestOutput(process.StandardOutput) != NormalizeTestOutput(expected))
+            {
+                Console.Error.WriteLine($"rsc: Cargo integration test '{test.Name}' failed its exit or stdout check against '{expectedPath}'.");
+                return 1;
+            }
+            Console.WriteLine($"Passed Cargo integration test '{test.Name}'.");
+        }
+        return 0;
+    }
+
+    private static string NormalizeTestOutput(string output) => output.Replace("\r\n", "\n", StringComparison.Ordinal);
+
     private static async Task<int> PublishAsync(
         CommandLineOptions options,
         CancellationToken cancellationToken)
@@ -253,6 +342,7 @@ internal static class Program
               rsc build <source.rs|Cargo.toml> [--output <program.dll>]
               rsc compile <source.rs|Cargo.toml> [--output <program.dll>]
               rsc run <source.rs|Cargo.toml> [--output <program.dll>] [--timeout <seconds>]
+              rsc test <Cargo.toml> [--output <directory>] [--timeout <seconds>]
               rsc publish <source.rs|Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>]
               rsc fmt [--check] <source.rs|directory>
               rsc doc <Cargo.toml> [--output <new-directory>]

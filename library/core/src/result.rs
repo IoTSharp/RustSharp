@@ -1,0 +1,26 @@
+pub enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+pub fn ok<T, E>(value: T) -> Result<T, E> {
+    Result::Ok(value)
+}
+
+pub fn err<T, E>(error: E) -> Result<T, E> {
+    Result::Err(error)
+}
+
+pub fn is_ok<T, E>(value: Result<T, E>) -> bool {
+    match value {
+        Result::Ok(_) => true,
+        Result::Err(_) => false,
+    }
+}
+
+pub fn unwrap_or<T, E>(value: Result<T, E>, fallback: T) -> T {
+    match value {
+        Result::Ok(item) => item,
+        Result::Err(_) => fallback,
+    }
+}

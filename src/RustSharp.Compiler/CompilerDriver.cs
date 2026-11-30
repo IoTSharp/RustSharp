@@ -232,6 +232,22 @@ public sealed class CompilerDriver
             dropCleanupProfile: dropCleanupProfile);
     }
 
+    /// <summary>Compiles one explicitly declared Cargo integration test as a separate consumer crate.</summary>
+    public static CompilationResult CompileCargoTest(CargoWorkspaceResult workspace, string testName, string outputPath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentException.ThrowIfNullOrWhiteSpace(testName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!workspace.IsSuccessful) return CompilationResult.Failed(workspace.Diagnostics);
+        GenericPackageWorkspaceResult packages = GenericPackageWorkspace.LoadTest(workspace, testName, cancellationToken);
+        if (!packages.IsSuccessful) return CompilationResult.Failed(packages.Diagnostics);
+        return CompileCore(packages.SourceText, packages.RootSourcePath, Path.GetFullPath(outputPath), testName,
+            packages.SourceMap!.Documents[0].Bytes, CompilationProfile.SafeCoreGenericsCore, cancellationToken,
+            packages.SourceMap, packages.Crates);
+    }
+
     public static CompilationResult Compile(
         string source,
         string sourcePath,

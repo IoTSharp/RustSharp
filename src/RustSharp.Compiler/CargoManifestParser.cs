@@ -4,7 +4,8 @@ using RustSharp.Syntax;
 namespace RustSharp.Compiler;
 
 /// <summary>A position-preserving parser for the deliberately closed, single-physical-line cargo-v1 TOML subset.</summary>
-internal sealed class CargoManifestParser(string path, string text, CargoLoadBudget budget, bool lockFormat = false)
+internal sealed class CargoManifestParser(string path, string text, CargoLoadBudget budget, bool lockFormat = false,
+    bool allowTestTargets = false)
 {
     private readonly List<CargoTomlTable> _tables = [];
     private readonly HashSet<string> _declaredTables = new(StringComparer.Ordinal);
@@ -74,8 +75,11 @@ internal sealed class CargoManifestParser(string path, string text, CargoLoadBud
             _position++;
         }
         TextSpan headerSpan = Span(start, _position - start);
-        if (array && (components.Count != 1 || components[0] != (lockFormat ? "package" : "bin")))
-            Fail(CargoWorkspace.UnsupportedManifestDiagnostic, lockFormat ? "Only [[package]] array tables are admitted in cargo-v1 locks." : "Only [[bin]] array tables are admitted in cargo-v1 manifests.", headerSpan);
+        if (array && (components.Count != 1 || (lockFormat ? components[0] != "package" :
+                components[0] != "bin" && !(allowTestTargets && components[0] == "test"))))
+            Fail(CargoWorkspace.UnsupportedManifestDiagnostic, lockFormat ? "Only [[package]] array tables are admitted in cargo-v1 locks." :
+                allowTestTargets ? "Only [[bin]] and [[test]] array tables are admitted for Cargo tests." :
+                "Only [[bin]] array tables are admitted in cargo-v1 manifests.", headerSpan);
         string identity = string.Join('\0', components);
         if (!array && !_declaredTables.Add(identity))
             Fail(CargoWorkspace.ManifestDiagnostic, "Duplicate singleton TOML table.", headerSpan);

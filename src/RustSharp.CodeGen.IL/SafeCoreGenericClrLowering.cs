@@ -164,7 +164,7 @@ public static class SafeCoreGenericClrLowering
             {
                 if (nominal.Parameters.Length != type.Arguments.Length) Fail(node, "A closed nominal type has invalid generic arity.");
                 int declaredFieldCount = nominal.IsEnum
-                    ? 1 + nominal.Variants.Select(static variant => variant.Fields.Length).DefaultIfEmpty(0).Max()
+                    ? 1 + nominal.Variants.Sum(static variant => variant.Fields.Length)
                     : nominal.Fields.Length;
                 if (declaredFieldCount > ClrLirLimits.MaximumFields)
                     Limit(node, "A closed nominal type exceeds its field limit.");
@@ -173,23 +173,17 @@ public static class SafeCoreGenericClrLowering
                 if (nominal.IsEnum)
                 {
                     fields.Add(new("$tag", ClrLirType.I32));
-                    int payloadCount = nominal.Variants.Select(static variant => variant.Fields.Length).DefaultIfEmpty(0).Max();
-                    for (int fieldIndex = 0; fieldIndex < payloadCount; fieldIndex++)
+                    // Each variant owns its own typed payload slots. A Result<T, E>
+                    // can therefore preserve distinct CLR value types for T and E.
+                    foreach (SafeCoreGenericEnumVariantDefinition variant in nominal.Variants)
                     {
-                        SafeCoreGenericFieldDefinition? selected = nominal.Variants
-                            .Select(variant => variant.Fields.ElementAtOrDefault(fieldIndex))
-                            .FirstOrDefault(field => field is not null);
-                        if (selected is null) Fail(node, "An enum payload field is missing its checked source type.");
-                        RustType payloadType = Substitute(selected.Type, bindings, selected.Declaration, 0);
-                        ClrLirType mappedPayload = Map(payloadType, selected.Declaration, depth + 1);
-                        foreach (SafeCoreGenericEnumVariantDefinition variant in nominal.Variants)
+                        Step(variant.Declaration, depth);
+                        foreach (SafeCoreGenericFieldDefinition field in variant.Fields)
                         {
-                            if (fieldIndex >= variant.Fields.Length) continue;
-                            RustType candidate = Substitute(variant.Fields[fieldIndex].Type, bindings, variant.Fields[fieldIndex].Declaration, 0);
-                            if (Map(candidate, variant.Fields[fieldIndex].Declaration, depth + 1) != mappedPayload)
-                                Fail(node, "Enum variants at one payload position must share a closed CLR type.");
+                            RustType payloadType = Substitute(field.Type, bindings, field.Declaration, 0);
+                            fields.Add(new("$v" + (fields.Count - 1).ToString(CultureInfo.InvariantCulture),
+                                Map(payloadType, field.Declaration, depth + 1)));
                         }
-                        fields.Add(new("$v" + fieldIndex.ToString(CultureInfo.InvariantCulture), mappedPayload));
                     }
                 }
                 else
@@ -252,6 +246,17 @@ public static class SafeCoreGenericClrLowering
             return false;
         }
 
+        private int EnumPayloadOffset(SafeCoreGenericNominalDefinition nominal, int variantIndex)
+        {
+            int offset = 1;
+            for (int index = 0; index < variantIndex; index++)
+            {
+                Step(nominal.Declaration);
+                offset += nominal.Variants[index].Fields.Length;
+            }
+            return offset;
+        }
+
         private void Step(SafeCoreHirNode node, int depth = 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -270,6 +275,7 @@ public static class SafeCoreGenericClrLowering
         {
             private readonly List<ClrLirLocal> locals = [];
             private readonly Dictionary<SafeCoreSymbol, int> bindings = [];
+            private readonly Dictionary<ClrLirType, int> defaultLocals = [];
             private readonly List<Block> blocks = [];
             private Block? current;
             private int labels;
@@ -412,11 +418,12 @@ public static class SafeCoreGenericClrLowering
             private void EnumConstruct(SafeCoreHirNode node, SafeCoreHirNode symbolNode,
                 IReadOnlyList<SafeCoreHirNode> values, int depth)
             {
+                SafeCoreGenericNominalDefinition? nominal = null;
                 SafeCoreGenericEnumVariantDefinition? variant = null;
                 int variantIndex = -1;
                 if (symbolNode.ReferencedSymbol is null ||
-                    !owner.TryEnumVariant(symbolNode.ReferencedSymbol, out _, out variant, out variantIndex) ||
-                    variant is null)
+                    !owner.TryEnumVariant(symbolNode.ReferencedSymbol, out nominal, out variant, out variantIndex) ||
+                    nominal is null || variant is null)
                     Fail(symbolNode, "The enum variant has no closed generic layout.");
                 if (values.Count != variant.Fields.Length)
                     Fail(node, "The enum variant payload count does not match its closed layout.");
@@ -427,26 +434,33 @@ public static class SafeCoreGenericClrLowering
                     if (current is null) return;
                 }
                 ClrLirValueType layout = owner.Layout(ValueType(node), node);
+                int payloadOffset = owner.EnumPayloadOffset(nominal, variantIndex);
                 Emit(new ClrLirLoadInt32(variantIndex));
-                for (int index = 0; index < layout.Fields.Length - 1; index++)
+                for (int index = 1; index < layout.Fields.Length; index++)
                 {
-                    if (index < evaluated.Count)
+                    int payloadIndex = index - payloadOffset;
+                    if (payloadIndex >= 0 && payloadIndex < evaluated.Count)
                     {
-                        Emit(new ClrLirLoadLocal(evaluated[index]));
+                        Emit(new ClrLirLoadLocal(evaluated[payloadIndex]));
                     }
                     else
                     {
-                        EmitDefault(layout.Fields[index + 1].Type, node);
+                        EmitDefault(layout.Fields[index].Type);
                     }
                 }
                 Emit(new ClrLirConstructValue(layout));
             }
 
-            private void EmitDefault(ClrLirType type, SafeCoreHirNode node)
+            private void EmitDefault(ClrLirType type)
             {
-                if (type == ClrLirType.I32) Emit(new ClrLirLoadInt32(0));
-                else if (type == ClrLirType.Bool) Emit(new ClrLirLoadBoolean(false));
-                else Fail(node, "A generic enum payload without a value requires a scalar default in this profile.");
+                // Emitted method bodies initialize locals. Never assign these
+                // locals so they remain CLR defaults for inactive payload slots.
+                if (!defaultLocals.TryGetValue(type, out int local))
+                {
+                    local = Local(type);
+                    defaultLocals.Add(type, local);
+                }
+                Emit(new ClrLirLoadLocal(local));
             }
 
             private void Match(SafeCoreHirNode node, int depth)
@@ -465,11 +479,13 @@ public static class SafeCoreGenericClrLowering
                     SafeCoreHirNode pattern = Child(arm, 0);
                     bool wildcard = pattern.Kind == N.WildcardPattern;
                     int variantIndex = -1;
+                    SafeCoreGenericNominalDefinition? nominal = null;
                     SafeCoreGenericEnumVariantDefinition? variant = null;
                     if (!wildcard)
                     {
                         if (pattern.Kind != N.PathPattern || pattern.ReferencedSymbol is null ||
-                            !owner.TryEnumVariant(pattern.ReferencedSymbol, out _, out variant, out variantIndex) || variant is null)
+                            !owner.TryEnumVariant(pattern.ReferencedSymbol, out nominal, out variant, out variantIndex) ||
+                            nominal is null || variant is null)
                             Fail(pattern, "Only enum variant and wildcard patterns are supported by the generic CLR lowering.");
                         if (pattern.ChildIds.Count != variant.Fields.Length)
                             Fail(pattern, "The enum pattern payload count does not match its closed layout.");
@@ -493,18 +509,32 @@ public static class SafeCoreGenericClrLowering
                     Start(armBlock);
                     if (!wildcard && variant!.Fields.Length != 0)
                     {
+                        int payloadOffset = owner.EnumPayloadOffset(nominal!, variantIndex);
                         for (int fieldIndex = 0; fieldIndex < variant.Fields.Length; fieldIndex++)
                         {
                             SafeCoreHirNode bindingPattern = Child(pattern, fieldIndex);
                             if (bindingPattern.Kind == N.WildcardPattern) continue;
-                            int payload = Local(layout.Fields[fieldIndex + 1].Type);
+                            int slot = payloadOffset + fieldIndex;
+                            int payload = Local(layout.Fields[slot].Type);
                             Emit(new ClrLirLoadLocal(scrutineeLocal));
-                            Emit(new ClrLirReadField(layout, fieldIndex + 1));
+                            Emit(new ClrLirReadField(layout, slot));
                             Emit(new ClrLirStoreLocal(payload));
                             if (bindingPattern.DeclaredSymbol is { } symbol) bindings[symbol] = payload;
                         }
                     }
-                    SafeCoreHirNode body = Child(arm, arm.ChildIds.Count == 3 ? 2 : 1);
+                    bool guarded = arm.ChildIds.Count == 3;
+                    if (guarded)
+                    {
+                        Expression(Child(arm, 1), depth + 1);
+                        if (current is not null)
+                        {
+                            Block bodyBlock = NewBlock();
+                            Emit(new ClrLirBranchTrue(bodyBlock.Label));
+                            Terminate(new ClrLirBranch(next.Label));
+                            Start(bodyBlock);
+                        }
+                    }
+                    SafeCoreHirNode body = Child(arm, guarded ? 2 : 1);
                     Expression(body, depth + 1);
                     if (current is not null)
                     {
@@ -514,7 +544,7 @@ public static class SafeCoreGenericClrLowering
                     Start(next);
                     if (last)
                     {
-                        EmitDefault(Type(node), node);
+                        EmitDefault(Type(node));
                         Emit(new ClrLirStoreLocal(resultLocal));
                         Terminate(new ClrLirBranch(join.Label));
                     }
