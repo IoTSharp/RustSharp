@@ -389,9 +389,10 @@ public static class SafeCoreHirLowering
             finally { Exit(); }
         }
 
-        private int LowerFunction(SafeCoreFunctionSyntax syntax)
+        private int LowerFunction(SafeCoreFunctionSyntax syntax, bool inherent = false)
         {
             SafeCoreHirNodeModifiers functionFlags = VisibilityFlag(syntax.IsPublic);
+            if (inherent) functionFlags |= SafeCoreHirNodeModifiers.InherentAssociatedFunction;
             if (syntax.IsConst)
             {
                 functionFlags |= SafeCoreHirNodeModifiers.ConstFunction;
@@ -414,7 +415,7 @@ public static class SafeCoreHirLowering
             try
             {
                 LowerAttributes(syntax.Attributes, node);
-                LowerGenericParameters(syntax.GenericParameters, node);
+                LowerGenericParameters(syntax.GenericParameters, node, inherent ? node.DeclaredSymbol?.QualifiedName : null);
                 LowerWhereBounds(syntax.WhereClause, node);
                 for (var index = 0; index < syntax.Parameters.Count && !_truncated; index++)
                 {
@@ -451,11 +452,22 @@ public static class SafeCoreHirLowering
 
         private int LowerImplementation(SafeCoreImplSyntax syntax)
         {
-            if (!TryCreateNode(SafeCoreHirNodeKind.Implementation, syntax.Span, out NodeBuilder? node)) return -1;
+            bool inherent = _resolution.InherentFunctions.TryGetValue(syntax.Span, out IReadOnlyList<SafeCoreFunctionSyntax>? methods);
+            if (!TryCreateNode(SafeCoreHirNodeKind.Implementation, syntax.Span, out NodeBuilder? node,
+                flags: inherent ? SafeCoreHirNodeModifiers.InherentImplementation : SafeCoreHirNodeModifiers.None)) return -1;
             try
             {
                 LowerAttributes(syntax.Attributes, node);
                 LowerAttributes(syntax.InnerAttributes, node);
+                if (inherent)
+                {
+                    foreach (SafeCoreFunctionSyntax method in methods!)
+                    {
+                        if (!Step(method.Span)) return node.Id;
+                        AddChild(node, LowerFunction(method, inherent: true));
+                    }
+                    return node.Id;
+                }
                 LowerGenericParameters(syntax.GenericParameters, node);
                 bool isDrop = _options.NameResolution.EnableDropImplementations &&
                     syntax.Trait is SafeCorePathTypeSyntax { IsAbsolute: false, Segments.Count: 1 } traitPath &&
@@ -716,7 +728,7 @@ public static class SafeCoreHirLowering
             }
         }
 
-        private int LowerGenericParameter(SafeCoreGenericParameterSyntax syntax)
+        private int LowerGenericParameter(SafeCoreGenericParameterSyntax syntax, string? scopePath)
         {
             if (!TryCreateNode(
                     SafeCoreHirNodeKind.GenericParameter,
@@ -726,7 +738,7 @@ public static class SafeCoreHirLowering
                     declaredSymbol: FindDeclaration(
                         syntax.Span,
                         SafeCoreSymbolKind.GenericParameter,
-                        syntax.Name)))
+                        syntax.Name, scopePath)))
             {
                 return -1;
             }
@@ -735,7 +747,7 @@ public static class SafeCoreHirLowering
             {
                 if (_options.NameResolution.EnableGenericExtensions)
                 {
-                    SafeCoreSymbol? parameter = FindDeclaration(syntax.Span, SafeCoreSymbolKind.GenericParameter, syntax.Name);
+                    SafeCoreSymbol? parameter = node.DeclaredSymbol;
                     var seen = new HashSet<(TextSpan Span, string Path)>();
                     foreach (SafeCoreTypeSyntax bound in syntax.Bounds)
                     {
@@ -1766,11 +1778,12 @@ public static class SafeCoreHirLowering
 
         private void LowerGenericParameters(
             IReadOnlyList<SafeCoreGenericParameterSyntax> parameters,
-            NodeBuilder parent)
+            NodeBuilder parent,
+            string? scopePath = null)
         {
             for (var index = 0; index < parameters.Count && !_truncated; index++)
             {
-                AddChild(parent, LowerGenericParameter(parameters[index]));
+                AddChild(parent, LowerGenericParameter(parameters[index], scopePath));
             }
         }
 
@@ -1846,7 +1859,8 @@ public static class SafeCoreHirLowering
         private SafeCoreSymbol? FindDeclaration(
             TextSpan span,
             SafeCoreSymbolKind kind,
-            string expectedName)
+            string expectedName,
+            string? scopePath = null)
         {
             if (!Step(span))
             {
@@ -1866,7 +1880,8 @@ public static class SafeCoreHirLowering
                         return null;
                     }
 
-                    if (!string.Equals(candidate.Name, semanticName, StringComparison.Ordinal))
+                    if (!string.Equals(candidate.Name, semanticName, StringComparison.Ordinal) ||
+                        scopePath is not null && !string.Equals(candidate.ScopePath, scopePath, StringComparison.Ordinal))
                     {
                         continue;
                     }

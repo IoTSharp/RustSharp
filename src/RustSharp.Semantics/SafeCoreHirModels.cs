@@ -125,6 +125,8 @@ public enum SafeCoreHirNodeModifiers
     HasRangeEnd = 1 << 18,
     HasElse = 1 << 19,
     HasGenericArguments = 1 << 20,
+    InherentImplementation = 1 << 21,
+    InherentAssociatedFunction = 1 << 22,
 }
 
 /// <summary>

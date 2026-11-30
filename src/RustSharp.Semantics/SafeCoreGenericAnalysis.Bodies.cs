@@ -200,7 +200,8 @@ public static partial class SafeCoreGenericAnalysis
                 Declaration function = owner.definitions[Key(callee.ReferencedSymbol!)];
                 if (node.ChildIds.Count - 1 != function.ParameterTypes.Length)
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, "The argument count does not match the function signature.");
-                Dictionary<string, RustType> bindings = BindExplicitArguments(callee, function.Parameters);
+                Dictionary<string, RustType> bindings = BindExplicitArguments(callee, function.Parameters,
+                    function.Node.Modifiers.HasFlag(SafeCoreHirNodeModifiers.InherentAssociatedFunction));
                 // Rigid caller parameters and callee variables have distinct qualified identities.
                 if (expected is not null && !expected.Equals(Never))
                     Infer(function.ReturnType, expected, bindings, node, 0);
@@ -385,12 +386,18 @@ public static partial class SafeCoreGenericAnalysis
                     Fail(node, SafeCoreGenericDiagnosticCodes.InvalidCall, $"Call argument type '{actual}' does not match '{template}'.");
             }
 
-            private Dictionary<string, RustType> BindExplicitArguments(SafeCoreHirNode path, ImmutableArray<string> parameters)
+            private Dictionary<string, RustType> BindExplicitArguments(SafeCoreHirNode path, ImmutableArray<string> parameters,
+                bool inherent = false)
             {
                 var bindings = new Dictionary<string, RustType>(StringComparer.Ordinal);
                 var explicitTypes = new List<RustType>();
                 foreach (SafeCoreHirNode segment in owner.Parts(path))
+                {
+                    if (inherent && segment.Span.End == path.Span.End)
+                        Fail(segment, SafeCoreGenericDiagnosticCodes.InvalidCall,
+                            "Supply explicit type arguments on the owning enum, since this associated function has no type parameters.");
                     foreach (SafeCoreHirNode argument in owner.Parts(segment)) explicitTypes.Add(ReadType(argument));
+                }
                 if (explicitTypes.Count == 0) return bindings;
                 if (explicitTypes.Count != parameters.Length)
                     Fail(path, SafeCoreGenericDiagnosticCodes.InvalidCall, "Incorrect number of explicit type arguments.");

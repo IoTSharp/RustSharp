@@ -140,6 +140,8 @@ public sealed record SafeCoreNameResolutionOptions
     public bool EnableTypeSystemExtensions { get; init; }
     /// <summary>Enables type generics, marker traits and positive bounds without changing legacy profiles.</summary>
     public bool EnableGenericExtensions { get; init; }
+    /// <summary>Enables source-declared static functions on local, blanket enum implementations.</summary>
+    public bool EnableInherentAssociatedFunctions { get; init; }
     /// <summary>Enables the versioned MIR profile's built-in Drop implementation syntax.</summary>
     public bool EnableDropImplementations { get; init; }
     /// <summary>Enables lexically scoped loop labels without changing legacy type profiles.</summary>
@@ -294,6 +296,9 @@ public sealed class SafeCoreNameResolutionResult
     /// <summary>Canonical binding identity for each pattern occurrence, including or-pattern alternatives.</summary>
     public IReadOnlyDictionary<TextSpan, SafeCoreSymbol> PatternBindings { get; internal init; } =
         new System.Collections.ObjectModel.ReadOnlyDictionary<TextSpan, SafeCoreSymbol>(new Dictionary<TextSpan, SafeCoreSymbol>());
+    /// <summary>Checked inherent functions with the owning implementation's type parameters.</summary>
+    public ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>> InherentFunctions { get; internal init; } =
+        ImmutableDictionary<TextSpan, IReadOnlyList<SafeCoreFunctionSyntax>>.Empty;
     public IReadOnlyList<Diagnostic> Diagnostics { get; }
     public bool IsTruncated { get; }
     public bool IsSuccessful => !IsTruncated && RootScope is not null && Diagnostics.Count == 0;

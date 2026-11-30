@@ -39,6 +39,11 @@ fn main() {
     println!("{}", number);
     println!("{}", missing);
 
+    println!("{}", Option::is_some(Option::some(7)));
+    println!("{}", Option::unwrap_or(Option::<i32>::none(), 9));
+    println!("{}", Result::is_ok(Result::<i32, bool>::ok(11)));
+    println!("{}", Result::unwrap_or(Result::<i32, bool>::err(false), 13));
+
     println!("{}", cmp::eq_i32(20, 20));
     let order = match cmp::cmp_i32(1, 3) {
         Ordering::Less => 1,

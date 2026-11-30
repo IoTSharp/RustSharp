@@ -162,6 +162,13 @@ internal static class Program
 
     private static async Task<int> TestAsync(CommandLineOptions options, CancellationToken cancellationToken)
     {
+        if (options.RuntimeIdentifier is { } runtime &&
+            (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
+             !(runtime == "win-x64" && OperatingSystem.IsWindows() || runtime == "linux-x64" && OperatingSystem.IsLinux())))
+        {
+            Console.Error.WriteLine("rsc: Native AOT tests require win-x64 or linux-x64 matching the current host.");
+            return 2;
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
         deadline.CancelAfter(timeout);
@@ -195,7 +202,7 @@ internal static class Program
         }
 
         string outputDirectory = options.OutputPath is null
-            ? Path.Combine(Path.GetDirectoryName(manifestPath)!, "artifacts", "test")
+            ? Path.Combine(Path.GetDirectoryName(manifestPath)!, "artifacts", "test", options.RuntimeIdentifier ?? "")
             : Path.GetFullPath(options.OutputPath);
         var runner = new BoundedProcessRunner();
         foreach (CargoTarget test in tests)
@@ -229,13 +236,29 @@ internal static class Program
                 return 1;
             }
 
-            WriteCompilationOutput(result.Output!);
-            BoundedProcessResult process = await runner.RunAsync(new BoundedProcessRequest("dotnet", [result.Output!.AssemblyPath],
-                outputDirectory, timeout, WriteStartedProcess), cancellationToken).ConfigureAwait(false);
+            string assembly = result.Output!.AssemblyPath;
+            WriteCompilationOutput(result.Output);
+            BoundedProcessRequest execution = new("dotnet", [assembly], outputDirectory, timeout, WriteStartedProcess);
+            if (options.RuntimeIdentifier is { } runtime)
+            {
+                string nativeDirectory = Path.Combine(outputDirectory, test.Name, runtime);
+                NativeAotPublishResult publish = await new NativeAotPublisher(runner)
+                    .PublishAsync(new(assembly, test.Name, runtime, nativeDirectory, timeout, WriteStartedProcess),
+                        cancellationToken).ConfigureAwait(false);
+                WriteProcessOutput(publish.ProcessResult);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!publish.Succeeded || !HasCompleteProcessOutput(publish.ProcessResult))
+                {
+                    Console.Error.WriteLine(publish.HostCleanupDiagnostic ?? $"rsc: Native AOT publish failed for test '{test.Name}'.");
+                    return 1;
+                }
+                Console.WriteLine($"Native AOT executable: {publish.ExecutablePath}");
+                execution = new(publish.ExecutablePath!, [], nativeDirectory, timeout, WriteStartedProcess);
+            }
+            BoundedProcessResult process = await runner.RunAsync(execution, cancellationToken).ConfigureAwait(false);
             WriteProcessOutput(process);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!process.Succeeded || process.OutputTruncated || process.OutputReadLimitReached ||
-                process.OutputReadTimedOut || process.OutputDrainTimedOut || process.ProcessTreeCleanupIncomplete ||
+            if (!process.Succeeded || !HasCompleteProcessOutput(process) ||
                 NormalizeTestOutput(process.StandardOutput) != NormalizeTestOutput(expected))
             {
                 Console.Error.WriteLine($"rsc: Cargo integration test '{test.Name}' failed its exit or stdout check against '{expectedPath}'.");
@@ -247,6 +270,10 @@ internal static class Program
     }
 
     private static string NormalizeTestOutput(string output) => output.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    private static bool HasCompleteProcessOutput(BoundedProcessResult process) =>
+        !process.OutputTruncated && !process.OutputReadLimitReached && !process.OutputReadTimedOut &&
+        !process.OutputDrainTimedOut && !process.ProcessTreeCleanupIncomplete;
 
     private static async Task<int> PublishAsync(
         CommandLineOptions options,
@@ -342,7 +369,7 @@ internal static class Program
               rsc build <source.rs|Cargo.toml> [--output <program.dll>]
               rsc compile <source.rs|Cargo.toml> [--output <program.dll>]
               rsc run <source.rs|Cargo.toml> [--output <program.dll>] [--timeout <seconds>]
-              rsc test <Cargo.toml> [--output <directory>] [--timeout <seconds>]
+              rsc test <Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>]
               rsc publish <source.rs|Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>]
               rsc fmt [--check] <source.rs|directory>
               rsc doc <Cargo.toml> [--output <new-directory>]

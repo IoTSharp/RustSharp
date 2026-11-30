@@ -62,7 +62,7 @@ rsc check <source.rs|Cargo.toml> [--profile <name>]
 rsc build <source.rs|Cargo.toml> [--output <program.dll>] [--profile <name>]
 rsc compile <source.rs|Cargo.toml> [--output <program.dll>] [--profile <name>]
 rsc run <source.rs|Cargo.toml> [--output <program.dll>] [--timeout <seconds>] [--profile <name>]
-rsc test <Cargo.toml> [--output <directory>] [--timeout <seconds>]
+rsc test <Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>]
 rsc publish <source.rs|Cargo.toml> [--runtime <rid>] [--output <directory>] [--timeout <seconds>] [--profile <name>]
 ```
 
@@ -72,6 +72,8 @@ Run `rsc test library/core/Cargo.toml` to compile and execute the core package's
 integration consumer under `safe-core-generics-core-v1`. The command uses explicit
 `[[test]]` targets with `name`, `path`, and `harness = false`. Each target has a
 `fn main()` entry point and a neighboring `.stdout` file checked against its output.
+Pass `--runtime win-x64` or `--runtime linux-x64` on the matching x64 host to
+publish and execute the Native AOT test binary against the same expected output.
 
 Use `rsc check samples/type-system.rs --profile safe-core-types-v1` for the
 type-system sample. This profile accepts `check`; executable commands report

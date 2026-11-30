@@ -152,9 +152,9 @@ internal static class CommandLineParser
         if (metadataReferences.Count > 0 && string.Equals(Path.GetFileName(sourcePath), "Cargo.toml", StringComparison.OrdinalIgnoreCase))
             return Failure("Combining Cargo source packages with --reference is not supported; compile the source graph or an independent assembly consumer.");
 
-        if (command != CommandKind.Publish && runtimeIdentifier is not null)
+        if (command is not (CommandKind.Publish or CommandKind.Test) && runtimeIdentifier is not null)
         {
-            return Failure("Option '--runtime' is valid only for the publish command.");
+            return Failure("Option '--runtime' is valid only for the publish and test commands.");
         }
 
         if (command == CommandKind.Check && outputPath is not null)

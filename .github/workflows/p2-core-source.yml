@@ -1,0 +1,54 @@
+name: P2 core source consumers
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    name: Core source consumer (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            rid: win-x64
+          - os: ubuntu-24.04
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - if: matrix.rid == 'linux-x64'
+        run: sudo apt-get install --no-install-recommends -y clang zlib1g-dev
+      - run: dotnet build RustSharp.slnx -c Release
+      - run: dotnet tool restore --tool-manifest .config/dotnet-tools.json
+      - name: Run generated consumer regression tests
+        run: dotnet run --project tests/RustSharp.Tests -c Release --no-build --no-restore -- --filter 'core-v1 generated' --timeout 60 --deadline 120
+      - name: Compile and execute the Native AOT consumer
+        env:
+          RUSTSHARP_NATIVE_AOT_SDK_VERSION: 10.0.404
+        run: dotnet src/RustSharp.Cli/bin/Release/net10.0/rsc.dll test library/core/Cargo.toml --runtime ${{ matrix.rid }} --output artifacts/p2-core-source/${{ matrix.rid }} --timeout 360
+      - name: Verify the original managed assembly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $framework = @(dotnet --list-runtimes | Select-String '^Microsoft\.NETCore\.App (10\.\d+\.\d+) \[(.+)\]$' |
+            Sort-Object { [version]$_.Matches[0].Groups[1].Value } -Descending | Select-Object -First 1)
+          if ($LASTEXITCODE -ne 0 -or $framework.Count -ne 1) { throw 'A .NET 10 reference runtime is required.' }
+          $reference = Join-Path $framework[0].Matches[0].Groups[2].Value $framework[0].Matches[0].Groups[1].Value
+          $output = 'artifacts/p2-core-source/${{ matrix.rid }}'
+          ./eng/Invoke-ILVerify.ps1 -AssemblyPath "$output/core.dll" -ReferenceDirectory $reference -EvidencePath "$output/core.ilverify.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p2-core-source-${{ matrix.rid }}-${{ github.sha }}
+          path: artifacts/p2-core-source/${{ matrix.rid }}/
