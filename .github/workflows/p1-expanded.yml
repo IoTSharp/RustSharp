@@ -37,9 +37,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Verify PowerShell 7 and CI publication contract
         shell: pwsh
         run: |
@@ -181,7 +179,6 @@ jobs:
     env:
       GITHUB_SHA: ${{ github.sha }}
       CI_COMMIT_SHA: ${{ github.sha }}
-      RUSTSHARP_NATIVE_AOT_SDK_VERSION: '10.0.401'
       DOTNET_CLI_USE_MSBUILD_SERVER: '0'
       DOTNET_CLI_UI_LANGUAGE: en-US
     steps:
@@ -191,9 +188,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Verify PowerShell 7
         shell: pwsh
         run: |
@@ -279,7 +274,6 @@ jobs:
     env:
       GITHUB_SHA: ${{ github.sha }}
       CI_COMMIT_SHA: ${{ github.sha }}
-      RUSTSHARP_NATIVE_AOT_SDK_VERSION: '10.0.401'
       DOTNET_CLI_USE_MSBUILD_SERVER: '0'
       DOTNET_CLI_UI_LANGUAGE: en-US
     steps:
@@ -289,9 +283,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Verify PowerShell 7 and bind rustc 1.98 oracle
         shell: pwsh
         timeout-minutes: 5
@@ -354,7 +346,6 @@ jobs:
     env:
       GITHUB_SHA: ${{ github.sha }}
       CI_COMMIT_SHA: ${{ github.sha }}
-      RUSTSHARP_NATIVE_AOT_SDK_VERSION: '10.0.401'
       DOTNET_CLI_USE_MSBUILD_SERVER: '0'
       DOTNET_CLI_UI_LANGUAGE: en-US
     steps:
@@ -364,9 +355,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Download Windows production receipt
         if: always()
         continue-on-error: true
@@ -414,7 +403,7 @@ jobs:
         shell: pwsh
         run: |
           if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 or newer is required.' }
-          ./eng/Invoke-P1ReleaseBuild.ps1 -CandidateSha $env:GITHUB_SHA -SdkVersion 10.0.401 -ReportPath artifacts/p1-candidate/production-aggregate-release-build.json
+          ./eng/Invoke-P1ReleaseBuild.ps1 -CandidateSha $env:GITHUB_SHA -ReportPath artifacts/p1-candidate/production-aggregate-release-build.json
       - name: Download Windows Drop receipt and original verifier reports
         if: always()
         continue-on-error: true
@@ -444,6 +433,7 @@ jobs:
           name: p1-drop-bytes-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/p1-drop/linux-x64
       - name: Require both native Drop jobs and reconcile transferred original bytes
+        id: drop-transport
         if: always()
         shell: pwsh
         env:
@@ -464,7 +454,9 @@ jobs:
         env:
           NATIVE_JOB_RESULT: ${{ needs.production-native.result }}
           SUITE_JOB_RESULT: ${{ needs.suite-gate.result }}
-        run: ./eng/Test-P1ProductionCiGate.ps1 -CandidateSha $env:GITHUB_SHA -WindowsReceipt artifacts/p1-production/windows-x64/native-receipt.json -LinuxReceipt artifacts/p1-production/linux-x64/native-receipt.json -RunId '${{ github.run_id }}' -RunAttempt '${{ github.run_attempt }}' -Repository '${{ github.repository }}' -NativeJobResult $env:NATIVE_JOB_RESULT -SuiteJobResult $env:SUITE_JOB_RESULT -EvidencePath artifacts/p1-candidate/production-ci-gate.json
+          DROP_JOB_RESULT: ${{ needs.drop-native.result }}
+          DROP_TRANSPORT_RESULT: ${{ steps.drop-transport.outcome }}
+        run: ./eng/Test-P1ProductionCiGate.ps1 -CandidateSha $env:GITHUB_SHA -WindowsReceipt artifacts/p1-production/windows-x64/native-receipt.json -LinuxReceipt artifacts/p1-production/linux-x64/native-receipt.json -RunId '${{ github.run_id }}' -RunAttempt '${{ github.run_attempt }}' -Repository '${{ github.repository }}' -NativeJobResult $env:NATIVE_JOB_RESULT -SuiteJobResult $env:SUITE_JOB_RESULT -DropJobResult $env:DROP_JOB_RESULT -DropTransportResult $env:DROP_TRANSPORT_RESULT -EvidencePath artifacts/p1-candidate/production-ci-gate.json
       - name: Upload aggregate production gate and physical validation diagnostics
         if: always()
         uses: actions/upload-artifact@v4

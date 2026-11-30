@@ -120,8 +120,7 @@ internal static class P2CoreContractTests
     private static Task RejectsDuplicateAndScenarioAsync()
     {
         string original = ReadManifest();
-        int end = original.IndexOf("\"schemaVersion\"", StringComparison.Ordinal);
-        AssertEx.True(end >= 0);
+        AssertEx.True(original.Contains("\"schemaVersion\"", StringComparison.Ordinal));
         string duplicate = "{\"schemaVersion\":1,\"schemaVersion\":1," + original[(original.IndexOf(',') + 1)..];
         AssertEx.False(CoreContract.Validate(duplicate).IsValid, "Duplicate properties must reject.");
         JsonObject changed = JsonNode.Parse(original)!.AsObject();

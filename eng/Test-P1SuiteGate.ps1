@@ -98,7 +98,14 @@ try {
         foreach ($name in @('harness','baselineAudit')) {
             $key = $rid + '-' + $name
             if (-not $documents.ContainsKey($key)) { $bindingErrors.Add('blocked: candidate verification report is missing: ' + $key); continue }
-            $errors = if ($name -ceq 'harness') { @(Test-P1HarnessEvidence $documents[$key] $CandidateSha $tree $rid $documents[$rid + '-build']) } else { @(Test-P1BaselineEvidence $documents[$key] $CandidateSha $tree) }
+            if ($name -ceq 'harness') {
+                $errors = @(Test-P1HarnessEvidence $documents[$key] $CandidateSha $tree $rid $documents[$rid + '-build'])
+            } else {
+                $errors = @(Test-P1BaselineEvidence $documents[$key] $CandidateSha $tree)
+                $auditPath = Resolve-SuitePath (@($inputs | Where-Object name -CEQ $key)[0].path)
+                $legacyDirectory = Join-Path ([IO.Path]::GetDirectoryName($auditPath)) 'legacy'
+                $errors += @(Test-P1LegacyExecutionEvidence $documents[$key] $legacyDirectory $CandidateSha $rid $documents[$rid + '-build'] $root)
+            }
             $check = @($checks | Where-Object name -CEQ $key)[0]
             $check.errors = @($check.errors) + @($errors)
             if ($check.errors.Count -gt 0) { $check.status = 'failed' }
@@ -164,7 +171,7 @@ $report = [ordered]@{
     schemaVersion=1; evidenceKind='p1-versioned-suite-aggregate'; profile='p1-suite-gate-v1'; candidateSha=$CandidateSha
     scope='P1-10 frozen suite conjunction'; fullP1Closure=$false
     summary=[ordered]@{status=$status;exitCode=if($status -ceq 'passed'){0}elseif($status -ceq 'failed'){1}else{2};denominator=15;executed=$checks.Count;passed=$passed;failed=$failed;blocked=$blocked;skipped=0}
-    denominators=[ordered]@{requirements=40;coverageInventoryCases=160;expandedDifferentialPerPlatform=32;expandedPlatformPerPlatform=24;immutableBaselines=60;minimumFullHarnessPerPlatform=464}
+    denominators=[ordered]@{requirements=40;coverageInventoryCases=160;expandedDifferentialPerPlatform=32;expandedPlatformPerPlatform=24;immutableBaselines=60;legacyExecutionsPerPlatform=60;legacyV2ExactMatches=22;legacyV2VersionedTransitions=2;regressionV3PerPlatform=26;minimumFullHarnessPerPlatform=464}
     checks=@($checks.ToArray());inputs=@($inputs.ToArray());requirementBindings=@($requirementBindings.ToArray())
     execution=[ordered]@{startedAtUtc=$started.ToString('O');finishedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');timeoutSeconds=$TimeoutSeconds;maximumInputReports=16;maximumReportBytes=$MaximumReportBytes;candidateValidationProcesses=@($script:P1SnapshotValidationProcesses.ToArray())}
     harnessError=$harnessError

@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/windows-p0.yml/badge.svg" alt="Windows x64 P0 evidence" /></a>
   <a href="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml"><img src="https://github.com/IoTSharp/RustSharp/actions/workflows/linux-native-aot.yml/badge.svg" alt="Linux x64 Native AOT" /></a>
-  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.400-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.400" />
+  <img src="https://img.shields.io/badge/.NET%20SDK-10.0.404-512BD4?logo=dotnet&logoColor=white" alt=".NET SDK 10.0.404" />
 </p>
 
 > **🚧 In progress:** RustSharp is experimental. Compatibility is declared by named profiles, not by a claim of full Rust support. Unsupported source is rejected with diagnostics instead of being silently assigned C# or CLR semantics.
@@ -35,7 +35,7 @@ RustSharp is not a drop-in replacement for `rustc`. Full Rust compatibility, sta
 
 ## Quick start
 
-Install .NET SDK 10.0.400 first. The repository pins that version in [global.json](global.json) and disables roll-forward. Rust 1.98.0 is only required when running differential conformance work.
+Install .NET SDK 10.0.404 first. The repository pins that version in [global.json](global.json) and disables roll-forward. Rust 1.98.0 is only required when running differential conformance work.
 
 ```text
 git clone https://github.com/IoTSharp/RustSharp.git
@@ -140,7 +140,7 @@ the repository pin remains 10.0.400. Logs are retained under
 records ownership diagnostics, Drop closure, source package metadata and
 platform evidence binding. P1-09 source-package contracts are ✅ Complete on the recorded local evidence: historical Closure-9 Release 0/0 warnings/errors, focused 84/84 and full 964/964; those reports record raw manifest SHA `BC0975F428B6A8AB0AE47DE50970B1152482C3465C27B47AB44A3AC4153519AB` and pass 19/19 with 39/39 original PEs on Windows and Ubuntu WSL Native AOT/CoreCLR. That historical CRLF raw-byte hash is distinct from the current LF-normalized manifest hash.
 
-P1-10 is ✅ Complete at local candidate `0a415e25c362f8a35c09cb9e1163f5ce30accf82`: Windows and Ubuntu Linux x64 each pass a zero-warning/error Release build, 969/969 full-harness tests, 32/32 expanded differential cases, 24/24 CoreCLR/ILVerify/Native AOT cases and 60/60 immutable baseline audit entries. The strict aggregate passes 15/15. The [P1-10 implementation record](docs/p1-10-implementation.md) distinguishes the 40-requirement/160-record coverage inventory from semantic execution and records the additional Ubuntu rustc Drop trace difference in `p1-drop-closure-v4`. That difference has not been approved by the P1 language gates. P1-GATE.01–.03 are 🚧 In progress; .04–.06 remain ⏳ Planned. Remote CI for later commit `0c5d80f623ab263682ed36c47f3e9182e23374f9` failed; current repairs and exact coverage/source-package evidence remain under [supervision](docs/roadmap/P2-HANDOFF.md).
+P1-10 is ✅ Complete at local candidate `0a415e25c362f8a35c09cb9e1163f5ce30accf82`: Windows and Ubuntu Linux x64 each pass a zero-warning/error Release build, 969/969 full-harness tests, 32/32 expanded differential cases, 24/24 CoreCLR/ILVerify/Native AOT cases and 60/60 immutable baseline audit entries. The strict aggregate passes 15/15. The [P1-10 implementation record](docs/p1-10-implementation.md) distinguishes the 40-requirement/160-record coverage inventory from semantic execution and records the additional Ubuntu rustc Drop trace difference in `p1-drop-closure-v4`. That difference has not been approved by the P1 language gates. P1-GATE.01 through P1-GATE.06 are ✅ Complete. See the [P1 completion record](docs/p1-completion.md). Remote CI for later commit `0c5d80f623ab263682ed36c47f3e9182e23374f9` failed; current repairs and exact coverage/source-package evidence remain under [supervision](docs/roadmap/P2-HANDOFF.md).
 
 The recorded `safe-core-regression-v1` report passes 8/8 with zero failures or
 skips. The historical `safe-core-regression-v2` report passes 24/24 with one

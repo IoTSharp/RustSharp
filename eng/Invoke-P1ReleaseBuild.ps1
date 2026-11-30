@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string] $ReportPath,
     [string] $RepositoryRoot = (Join-Path $PSScriptRoot '..'),
     [string] $DotNetPath = 'dotnet',
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string] $SdkVersion = '10.0.400'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string] $SdkVersion
 )
 
 Set-StrictMode -Version 3.0
@@ -12,6 +12,13 @@ $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 or newer is required.' }
 . (Join-Path $PSScriptRoot 'P1SuiteEvidenceValidation.ps1')
 $root = [IO.Path]::GetFullPath($RepositoryRoot)
+if ([string]::IsNullOrEmpty($SdkVersion)) {
+    $pin = (Get-Content -LiteralPath (Join-Path $root 'global.json') -Raw | ConvertFrom-Json).sdk
+    if ($pin.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $pin.rollForward -cne 'disable' -or $pin.allowPrerelease -cne $false) {
+        throw 'The repository must pin a stable SDK without roll-forward.'
+    }
+    $SdkVersion = $pin.version
+}
 $report = [IO.Path]::GetFullPath($ReportPath, $root)
 $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($report))
 $started = [DateTimeOffset]::UtcNow

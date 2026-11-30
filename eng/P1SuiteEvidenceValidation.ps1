@@ -284,6 +284,229 @@ function Test-P1BaselineEvidence($Report, [string] $CandidateSha, [string] $Tree
     return @($errors.ToArray())
 }
 
+function Read-P1LegacyExecutionInput([string] $Path, [string] $ExpectedHash) {
+    $info = [IO.FileInfo]::new($Path)
+    if (-not $info.Exists -or $info.Length -lt 1 -or $info.Length -gt 4MB -or
+        ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Missing or invalid legacy evidence input: $Path"
+    }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -gt 4MB -or $ExpectedHash -notmatch '^[a-fA-F0-9]{64}$' -or
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ine $ExpectedHash) {
+        throw "Legacy execution evidence hash mismatch: $Path"
+    }
+    return ConvertFrom-P1StrictJson $bytes
+}
+
+function Assert-P1LegacyCaseExecution($Case, $Fixture, [string] $Profile, [bool] $Transition) {
+    $id = Get-P1Property $Fixture 'id'
+    $kind = Get-P1Property $Fixture 'kind'
+    $expectation = Get-P1Property $Fixture 'expectation'
+    $isPlatform = $Profile -ceq 'p1-platform-v1'
+    $isV1 = $Profile -ceq 'safe-core-regression-v1'
+    if (-not $expectation) {
+        $expectation = if ($kind -in @('compile-pass','compile-fail')) { $kind } else { 'run-pass' }
+    }
+    $expectedOutput = Get-P1Property $Fixture 'expectedOutput'
+    if ((Get-P1Property $Case 'expectedOutput') -cne $expectedOutput -or
+        (-not $isPlatform -and (Get-P1Property $Case 'kind') -cne $kind) -or
+        (-not $isPlatform -and -not $isV1 -and (Get-P1Property $Case 'expectation') -cne $expectation) -or
+        ($isV1 -and (Get-P1Property $Case 'oracleCompared') -cne $true)) {
+        throw "Legacy case '$id' expectation does not match the frozen manifest."
+    }
+
+    $runs = @()
+    if ($isPlatform) {
+        $steps = [ordered]@{ coreClrCompile=0; ilVerify=0; coreClrRun=0; nativeAotPublish=0; nativeAotRun=0 }
+        $runs = @('coreClrRun','nativeAotRun')
+    } else {
+        $steps = [ordered]@{ rustcCompile=0; rustSharpCheck=0; rustSharpCompile=0 }
+        if ($expectation -ceq 'run-pass') {
+            $steps['rustcRun'] = 0
+            $steps['rustSharpRun'] = 0
+            $runs = @('rustcRun','rustSharpRun')
+        } elseif (-not $Transition -and $expectation -in @('compile-fail','rustsharp-fail')) {
+            if ($expectation -ceq 'compile-fail') { $steps['rustcCompile'] = 1 }
+            $steps['rustSharpCheck'] = 1
+            if ($isV1) { $steps.Remove('rustSharpCompile') } else { $steps['rustSharpCompile'] = 1 }
+        }
+    }
+
+    $errors = [Collections.Generic.List[string]]::new()
+    foreach ($step in $steps.Keys) {
+        $process = Get-P1Property $Case $step
+        Test-P1ProcessEvidence $process "$id $step" $errors -LegacyPlatform:$isPlatform
+        $exit = Get-P1Property $process 'exitCode'
+        if (($exit -isnot [int] -and $exit -isnot [long]) -or $exit -ne $steps[$step] -or
+            (Get-P1Property $process 'standardOutput') -isnot [string] -or
+            (Get-P1Property $process 'standardError') -isnot [string]) {
+            $errors.Add("$id $step has invalid exit or output evidence.")
+        }
+        if ($steps[$step] -eq 1) {
+            $stderr = [string](Get-P1Property $process 'standardError')
+            if ($isV1) {
+                $diagnostic = Get-P1Property $Fixture 'diagnosticContains'
+                $stdout = Get-P1NormalizedOutput $process
+                if ($diagnostic -and -not ($stdout.Contains($diagnostic, [StringComparison]::Ordinal) -or
+                    $stderr.Contains($diagnostic, [StringComparison]::Ordinal))) {
+                    $errors.Add("$id $step is missing diagnostic text '$diagnostic'.")
+                }
+            } else {
+                $field = if ($step -ceq 'rustcCompile') { 'rustcDiagnostic' } else { 'rustSharpDiagnostic' }
+                $diagnostic = Get-P1Property $Fixture $field
+                if (-not $diagnostic -or -not ($stderr.Contains("error[${diagnostic}]:", [StringComparison]::Ordinal) -or
+                    $stderr.Contains("error ${diagnostic}:", [StringComparison]::Ordinal))) {
+                    $errors.Add("$id $step is missing diagnostic '$diagnostic'.")
+                }
+            }
+        }
+        if ($step -cin $runs -and ($expectedOutput -isnot [string] -or
+            (Get-P1NormalizedOutput $process) -cne $expectedOutput -or
+            (Get-P1Property $process 'standardError') -cne '')) {
+            $errors.Add("$id $step output differs from the frozen expectation.")
+        }
+    }
+    if ($errors.Count -gt 0) { throw ($errors -join ' ') }
+}
+
+function Test-P1LegacyExecutionEvidence($Audit, [string] $LegacyDirectory, [string] $CandidateSha, [string] $Rid, $Build, [string] $Root) {
+    $errors = [Collections.Generic.List[string]]::new()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $execution = Get-P1Property $Audit 'legacyExecution'
+    $bindings = @(Get-P1Property $execution 'reports')
+    $compilerHash = [string](Get-P1Property $Build 'compilerSha256')
+    $acceptedRids = if ($Rid -ceq 'linux-x64') { @('linux-x64','ubuntu.24.04-x64') } else { @($Rid) }
+    if ((Get-P1Property $execution 'runtimeIdentifier') -cnotin $acceptedRids -or $bindings.Count -ne 5 -or
+        $compilerHash -notmatch '^[a-fA-F0-9]{64}$' -or (Get-P1Property $execution 'compilerSha256') -ine $compilerHash) {
+        return @('Four legacy execution bindings and the v3 successor with the native RID and Release compiler SHA-256 are required.')
+    }
+    if ([IO.Directory]::Exists($LegacyDirectory) -and
+        ([IO.DirectoryInfo]::new($LegacyDirectory).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return @('The legacy execution directory must contain retained local files.')
+    }
+    $expected = [ordered]@{
+        'safe-core-regression-v3' = @{ denominator=26; kind='safe-core-typed-mir-regression'; schema=2; file='safe-core-regression-v3-manifest.json' }
+        'safe-core-regression-v1' = @{ denominator=8; kind='safe-core-regression'; schema=1; file='safe-core-regression-manifest.json' }
+        'safe-core-regression-v2' = @{ denominator=24; kind='safe-core-typed-mir-regression'; schema=2; file='safe-core-regression-v2-manifest.json' }
+        'p1-differential-v2' = @{ denominator=16; kind='p1-source-borrow-drop-differential'; schema=2; file='p1-differential-v2-manifest.json' }
+        'p1-platform-v1' = @{ denominator=12; kind='p1-platform-coreclr-ilverify-native-aot'; schema=1; file='p1-differential-v2-manifest.json' }
+    }
+    # These v2 rejection expectations were versioned as executable cases in v3.
+    $transitions = [ordered]@{'typed-mir-binding-or-pattern'="7`n"; 'typed-mir-mutable-capture'="3`n"}
+    $successorCases = @{}
+    foreach ($profile in $expected.Keys) {
+        if ($clock.Elapsed.TotalSeconds -ge 15) { $errors.Add('Legacy execution validation timed out.'); break }
+        try {
+            $spec = $expected[$profile]
+            $binding = @($bindings | Where-Object { (Get-P1Property $_ 'profile') -ceq $profile })
+            $suite = @(Get-P1Property $Audit 'suites' | Where-Object { (Get-P1Property $_ 'profile') -ceq $profile })
+            $isSuccessor = $profile -ceq 'safe-core-regression-v3'
+            if ($binding.Count -ne 1 -or (-not $isSuccessor -and $suite.Count -ne 1)) { throw 'Missing or duplicate suite binding.' }
+            $report = Read-P1LegacyExecutionInput (Join-Path $LegacyDirectory ($profile + '.json')) ([string](Get-P1Property $binding[0] 'reportSha256'))
+            $launch = Read-P1LegacyExecutionInput (Join-Path $LegacyDirectory ($profile + '-launch.process.json')) ([string](Get-P1Property $binding[0] 'launchSha256'))
+            $isPlatform = $profile -ceq 'p1-platform-v1'
+            $isHistoricalV2 = $profile -ceq 'safe-core-regression-v2'
+            $expectedExit = if ($isHistoricalV2) { 1 } else { 0 }
+            $expectedStatus = if ($isHistoricalV2) { 'failed' } else { 'passed' }
+            $manifestPath = Join-Path $Root ('tools/RustSharp.Conformance/fixtures/' + $spec.file)
+            $manifestInfo = [IO.FileInfo]::new($manifestPath)
+            if (-not $manifestInfo.Exists -or $manifestInfo.Length -lt 1 -or $manifestInfo.Length -gt 256KB) { throw 'Invalid legacy manifest input.' }
+            $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+            $manifestHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($manifestBytes))
+            $embeddedManifestHash = Get-P1Property $report 'manifestSha256'
+            if ($isPlatform -or $profile -ceq 'safe-core-regression-v1') { $embeddedManifestHash = Get-P1Property (Get-P1Property $report 'manifest') 'sha256' }
+            if ($embeddedManifestHash -ine $manifestHash) { throw 'Legacy execution used a different manifest.' }
+            $reportProfile = if ($isPlatform) { 'p1-differential-v2' } else { $profile }
+            $launcherEntry = if ($isPlatform) { 'eng/Invoke-P1PlatformEvidence.ps1' } else { 'tools/RustSharp.Conformance/bin/Release/net10.0/RustSharp.Conformance.dll' }
+            $arguments = @(Get-P1Property $launch 'Arguments')
+            if ((Get-P1Property $launch 'Pid') -le 0 -or (Get-P1Property $launch 'ParentPid') -le 0 -or
+                -not (Get-P1Property $launch 'StartedAt') -or -not (Get-P1Property $launch 'FilePath') -or
+                (Get-P1Property $launch 'ExitCode') -cne $expectedExit -or (Get-P1Property $launch 'CleanupComplete') -cne $true -or
+                $arguments.Count -notin (1..24) -or $launcherEntry -cnotin $arguments -or
+                (-not $isPlatform -and ($arguments[1] -cne '--profile' -or $arguments[2] -cne $profile)) -or
+                @($arguments | Where-Object { ([string]$_).Replace('\','/').EndsWith("/legacy/$profile.json", [StringComparison]::Ordinal) }).Count -ne 1) {
+                throw 'Launch process identity or successful invocation is missing.'
+            }
+            $summary = Get-P1Property $report 'summary'
+            if ((Get-P1Property $report 'schemaVersion') -ne $spec.schema -or (Get-P1Property $report 'evidenceKind') -cne $spec.kind -or
+                (Get-P1Property $report 'profile') -cne $reportProfile -or (Get-P1Property $report 'harnessError') -or
+                (Get-P1Property $summary 'status') -cne $expectedStatus -or (Get-P1Property $summary 'exitCode') -cne $expectedExit) {
+                throw 'Legacy report identity or summary is invalid.'
+            }
+            if ($profile -ceq 'safe-core-regression-v1') {
+                foreach ($field in @('denominator','executed','passed')) {
+                    if ((Get-P1Property $summary $field) -ne 8) { throw "Legacy summary.$field must be 8." }
+                }
+                foreach ($field in @('failed','skipped')) {
+                    if ((Get-P1Property $summary $field) -cne 0) { throw "Legacy summary.$field must be zero." }
+                }
+                if ((Get-P1Property (Get-P1Property $report 'cleanup') 'completed') -cne $true -or
+                    (Get-P1Property (Get-P1Property $report 'execution') 'deadlineExpired') -cne $false) { throw 'Legacy regression cleanup or deadline is invalid.' }
+            } else {
+                if ((Get-P1Property $report 'candidateSha') -cne $CandidateSha) { throw 'Legacy execution candidate SHA differs.' }
+                if ($isHistoricalV2) {
+                    if ((Get-P1Property $summary 'denominator') -ne 24 -or (Get-P1Property $summary 'executed') -ne 24 -or
+                        (Get-P1Property $summary 'passed') -ne 22 -or (Get-P1Property $summary 'failed') -ne 2 -or
+                        (Get-P1Property $summary 'blocked') -cne 0 -or (Get-P1Property $summary 'skipped') -cne 0) {
+                        throw 'Historical v2 must record 22 matches and the two explicitly versioned transitions.'
+                    }
+                } else { Test-P1FixedSummary $report $spec.denominator $errors }
+                $hostReport = Get-P1Property $report 'host'
+                $observedRid = Get-P1Property $hostReport 'runtimeIdentifier'
+                if ($isPlatform) {
+                    $hostReport = Get-P1Property $report 'platform'
+                    $observedRid = Get-P1Property $hostReport 'runtimeIdentifierObserved'
+                }
+                $hostOs = [string](Get-P1Property $hostReport 'operatingSystem')
+                $osPattern = if ($Rid -ceq 'linux-x64') { '^Ubuntu 24\.04(?:\.|\s|$)' } else { '^Microsoft Windows\b' }
+                if ($observedRid -cnotin $acceptedRids -or $hostOs -notmatch $osPattern -or
+                    (Get-P1Property $hostReport 'processArchitecture') -cne 'X64') {
+                    throw 'Legacy execution did not occur on the expected x64 host.'
+                }
+                if ($isPlatform -or $profile -ceq 'p1-differential-v2') {
+                    if ((Get-P1Property (Get-P1Property $report 'compiler') 'sha256') -ine $compilerHash -or
+                        (Get-P1Property (Get-P1Property $report 'cleanup') 'completed') -cne $true -or
+                        (Get-P1Property (Get-P1Property $report 'execution') 'deadlineExpired') -cne $false) { throw 'Legacy compiler, cleanup or deadline evidence is invalid.' }
+                } elseif ((Get-P1Property $report 'deadlineExpired') -cne $false -or (Get-P1Property $report 'cleanupDiagnostic')) {
+                    throw 'Legacy regression cleanup or deadline is invalid.'
+                }
+            }
+            $cases = @(Get-P1Property $report 'cases')
+            $frozenCases = @(Get-P1Property (ConvertFrom-P1StrictJson $manifestBytes) 'cases')
+            if ($isPlatform) {
+                $frozenCases = @($frozenCases | Where-Object { (Get-P1Property $_ 'expectation') -in @($null,'run-pass') })
+            }
+            if ($cases.Count -ne $spec.denominator -or $frozenCases.Count -ne $spec.denominator) { throw 'Legacy case denominator changed.' }
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($case in $cases) {
+                if ($clock.Elapsed.TotalSeconds -ge 15) { throw 'Legacy case validation timed out.' }
+                $id = [string](Get-P1Property $case 'id')
+                $frozen = @($frozenCases | Where-Object { (Get-P1Property $_ 'id') -ceq $id })
+                $source = Get-P1Property $case $(if ($isSuccessor -or $isHistoricalV2) { 'file' } else { 'source' })
+                $expectedSource = Get-P1Property $frozen[0] 'file'
+                $transition = $isHistoricalV2 -and $transitions.Contains($id)
+                $expectedCaseStatus = if ($transition) { 'failed' } else { 'passed' }
+                if (-not $seen.Add($id) -or $frozen.Count -ne 1 -or (Get-P1Property $case 'status') -cne $expectedCaseStatus -or
+                    $source -cne $expectedSource) { throw "Legacy case '$id' does not match its frozen identity and result." }
+                Assert-P1LegacyCaseExecution $case $frozen[0] $profile $transition
+                if ($isSuccessor -and $transitions.Contains($id)) {
+                    if ((Get-P1Property $case 'expectation') -cne 'run-pass' -or
+                        (Get-P1Property $frozen[0] 'expectedOutput') -cne $transitions[$id]) { throw "Successor case '$id' does not declare its frozen output." }
+                    $successorCases[$id] = $case
+                }
+                if ($transition) {
+                    $sourceHash = [string](Get-P1Property $case 'sourceSha256')
+                    if ((Get-P1Property $case 'expectation') -cne 'rustsharp-fail' -or (Get-P1Property $case 'rustSharpDiagnostic') -cne 'RSM2002' -or
+                        $sourceHash -notmatch '^[a-fA-F0-9]{64}$' -or $sourceHash -ine (Get-P1Property $successorCases[$id] 'sourceSha256') -or
+                        $source -cne (Get-P1Property $successorCases[$id] 'file')) { throw "Historical v2 case '$id' does not match its verified v3 successor." }
+                }
+            }
+        }
+        catch { $errors.Add("$profile evidence failed. $($_.Exception.Message)") }
+    }
+    return @($errors.ToArray())
+}
+
 function Test-P1BuildEvidence($Report, [string] $CandidateSha, [string] $Rid = '', [string] $Root = '') {
     $errors = [Collections.Generic.List[string]]::new()
     if ((Get-P1Property $Report 'schemaVersion') -ne 1 -or (Get-P1Property $Report 'evidenceKind') -cne 'p1-release-build' -or

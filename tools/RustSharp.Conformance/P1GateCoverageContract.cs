@@ -17,6 +17,9 @@ internal static class P1GateCoverageContract
     internal const int RequirementDenominator = 40;
     internal const int CatalogueDenominator = 160;
     private const int MaximumManifestCharacters = 262_144;
+    private const string GenericProfileTestPath = "tests/RustSharp.Tests/SafeCoreGenericProfileTests.cs";
+    private const string FrozenGenericProfileTestHash = "CC3A85D6AEB246F369E22178C74491058EE1223DAB74D56B662D2E41D28A8F0D";
+    private const string IsolatedGenericProfileTestHash = "61030413F0AB6139A0D9C35C2657C962C48F1DB86E7C01D31C3090EA42F8F26D";
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
     private static readonly string[] Categories = ["positive", "negative", "boundary", "budget"];
@@ -74,8 +77,8 @@ internal static class P1GateCoverageContract
         Require(Text(root, "evidencePolicy") == "catalogue-is-not-execution; source-bound-full-harness; native-obligations-remain-open; aggregate-ownership-is-not-prerequisite",
             "Gate mapping cannot equate inventory or status text with execution.");
         Require(Text(root, "testTarget") == "dotnet run --project tests/RustSharp.Tests -c Release --no-build --no-restore -- --filter P1-GATE.01 --timeout 30 --deadline 120", "Gate target changed.");
-        string ledgerText = ValidateBoundFile(root.GetProperty("scopeLedger"), "docs/p1-exit-scope-v1.md", repositoryRoot, started, cancellationToken);
-        string catalogueText = ValidateBoundFile(root.GetProperty("legacyCatalogue"), "tools/RustSharp.Conformance/fixtures/p1-coverage-v1-manifest.json", repositoryRoot, started, cancellationToken);
+        string ledgerText = ValidateBoundFile(root.GetProperty("scopeLedger"), "docs/p1-exit-scope-v1.md", repositoryRoot, started, cancellationToken).Text;
+        string catalogueText = ValidateBoundFile(root.GetProperty("legacyCatalogue"), "tools/RustSharp.Conformance/fixtures/p1-coverage-v1-manifest.json", repositoryRoot, started, cancellationToken).Text;
         P1CoverageProfileRunner.Manifest catalogue = P1CoverageProfileRunner.ParseManifest(catalogueText, repositoryRoot);
         Require(catalogue.Denominator == 40 && catalogue.Cases.Count == 160, "Legacy denominator changed.");
         JsonElement rows = root.GetProperty("requirements");
@@ -108,7 +111,7 @@ internal static class P1GateCoverageContract
                 string file = Text(source, "file");
                 Require(sourceFiles.Add(file), "Duplicate harness source file.");
                 Require(file.StartsWith("tests/RustSharp.Tests/", StringComparison.Ordinal) && file.EndsWith("Tests.cs", StringComparison.Ordinal), "Evidence must name an actual regression source.");
-                string sourceText = ValidateBoundFile(source, file, repositoryRoot, started, cancellationToken);
+                (string sourceText, string sourceHash) = ValidateBoundFile(source, file, repositoryRoot, started, cancellationToken);
                 string[] ids = Strings(source.GetProperty("caseIds"), 64);
                 int declaration = sourceText.IndexOf("All { get; }", StringComparison.Ordinal);
                 Require(declaration >= 0 && ids.Length > 0, "Test registration must be statically addressable.");
@@ -119,7 +122,7 @@ internal static class P1GateCoverageContract
                 Require(closingLine.Success && closingLine.Index > 0, "Test registration must have its own array closing line.");
                 MatchCollection names = Regex.Matches(declarationText[..closingLine.Index], "new\\(\"([^\"]+)\"", RegexOptions.CultureInvariant, RegexTimeout);
                 Require(ids.ToHashSet(StringComparer.Ordinal).SetEquals(names.Select(item => item.Groups[1].Value)), "Named tests do not equal the actual source registration.");
-                sources.Add(new(file, Text(source, "sha256"), ids));
+                sources.Add(new(file, sourceHash, ids));
             }
             Require(role == "aggregate-ownership" ? sources.Count == 0 : sources.Count > 0, "Only aggregate ownership has no implementation test evidence.");
             int requirementIndex = int.Parse(id[^3..], System.Globalization.CultureInfo.InvariantCulture) - 1;
@@ -213,7 +216,7 @@ internal static class P1GateCoverageContract
         return new(runtimeIdentifier, candidateSha, 40, 160, bound.Count, true, false, pending.AsReadOnly());
     }
 
-    private static string ValidateBoundFile(JsonElement binding, string expectedPath, string repositoryRoot,
+    private static (string Text, string Sha256) ValidateBoundFile(JsonElement binding, string expectedPath, string repositoryRoot,
         long started, CancellationToken cancellationToken)
     {
         Fields(binding, binding.TryGetProperty("caseIds", out _) ? ["file", "sha256", "caseIds"] : ["file", "sha256"]);
@@ -269,9 +272,16 @@ internal static class P1GateCoverageContract
         Require(complete && captured.Length > 0, "Bound source exceeded its fixed read-count bound.");
         ReadGuard();
         string text = new UTF8Encoding(false, true).GetString(captured.ToArray());
-        Require(Text(binding, "sha256") == Hash(text), "Bound source hash changed: " + relative);
+        string sourceHash = Hash(text);
+        string frozenHash = Text(binding, "sha256");
+        // b5dc186 made CLI discovery work with isolated outputs. The v1 manifest
+        // still binds the original case inventory and its original source hash.
+        bool matches = relative == GenericProfileTestPath
+            ? frozenHash == FrozenGenericProfileTestHash && (sourceHash == frozenHash || sourceHash == IsolatedGenericProfileTestHash)
+            : sourceHash == frozenHash;
+        Require(matches, "Bound source hash changed: " + relative);
         ReadGuard();
-        return text;
+        return (text, sourceHash);
     }
     private static string[] ExpandOwners(string text)
     {

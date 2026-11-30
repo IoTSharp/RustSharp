@@ -107,7 +107,12 @@ try {
     $null = [IO.Directory]::CreateDirectory($directory)
     $pwsh = if ($IsWindows) { 'C:\Program Files\PowerShell\7\pwsh.exe' } else { (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
     $dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $env:RUSTSHARP_NATIVE_AOT_SDK_VERSION = '10.0.401'
+    $sdk = (Read-Json 'global.json' 4096).sdk
+    $sdkVersion = [string]$sdk.version
+    if ($sdkVersion -cnotmatch '^\d+\.\d+\.\d+$' -or $sdk.rollForward -cne 'disable' -or $sdk.allowPrerelease -cne $false) {
+        throw 'Native production evidence requires an exact stable SDK pin in global.json.'
+    }
+    $env:RUSTSHARP_NATIVE_AOT_SDK_VERSION = $sdkVersion
     $env:RUSTSHARP_P1_DOTNET_PATH = $dotnet
     $env:RUSTSHARP_P1_PWSH_PATH = $pwsh
     # 12 explicit files, no recursive discovery. Source bytes must be retained before execution.
@@ -123,13 +128,13 @@ try {
         if ((File-Binding $retained 1048576).sha256 -cne $binding.sha256) { throw 'Retained source differs from candidate checkout bytes.' }
         $sources.Add([ordered]@{repositoryPath=$name;retainedPath=$retained;sha256=$binding.sha256})
     }
-    & (Join-Path $PSScriptRoot 'Invoke-BoundedProcess.ps1') -FilePath $pwsh -ArgumentList @('-NoLogo','-NoProfile','-File','eng/Invoke-P1ReleaseBuild.ps1','-CandidateSha',$CandidateSha,'-SdkVersion','10.0.401','-ReportPath',$buildPath) -WorkingDirectory $root -TimeoutSeconds 750 -CapturePrefix ($relativeDirectory + '/release-launch')
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedProcess.ps1') -FilePath $pwsh -ArgumentList @('-NoLogo','-NoProfile','-File','eng/Invoke-P1ReleaseBuild.ps1','-CandidateSha',$CandidateSha,'-SdkVersion',$sdkVersion,'-ReportPath',$buildPath) -WorkingDirectory $root -TimeoutSeconds 750 -CapturePrefix ($relativeDirectory + '/release-launch')
     Check-Budget
     & (Join-Path $PSScriptRoot 'Invoke-BoundedProcess.ps1') -FilePath $pwsh -ArgumentList @('-NoLogo','-NoProfile','-File','eng/Get-P1SourceSnapshot.ps1','-CandidateSha',$CandidateSha,'-EvidencePath',$snapshotPath,'-DeadlineSeconds','90') -WorkingDirectory $root -TimeoutSeconds 100 -CapturePrefix ($relativeDirectory + '/snapshot-launch')
     $snapshot = Read-Json $snapshotPath 4194304
     $build = Read-Json $buildPath 4194304
     if ($snapshot.candidateSha -cne $CandidateSha -or $snapshot.verified -ne $true -or $snapshot.treeSha -cnotmatch '^[a-fA-F0-9]{40}$' -or
-        $build.candidateSha -cne $CandidateSha -or $build.sdkVersion -cne '10.0.401' -or $build.succeeded -ne $true -or $build.summary.warnings -ne 0 -or $build.summary.errors -ne 0) { throw 'A verified same-SHA source snapshot and warning-free SDK401 Release build are required.' }
+        $build.candidateSha -cne $CandidateSha -or $build.sdkVersion -cne $sdkVersion -or $build.succeeded -ne $true -or $build.summary.warnings -ne 0 -or $build.summary.errors -ne 0) { throw 'A verified same-SHA source snapshot and warning-free Release build using the repository SDK pin are required.' }
     $tree = $snapshot.treeSha
     $runner = File-Binding $assembly
     $retainedRunner = $relativeDirectory + '/RustSharp.Conformance.dll'

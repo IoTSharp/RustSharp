@@ -23,9 +23,7 @@ jobs:
       - name: Set up .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Install rustc 1.98 oracle
         shell: pwsh
         run: rustup toolchain install 1.98.0 --profile minimal
@@ -47,8 +45,7 @@ jobs:
             -PlatformName windows-x64 `
             -RuntimeIdentifier win-x64 `
             -OutputDirectory artifacts/p1-platform/windows-x64 `
-            -EvidencePath artifacts/p1-platform/windows-x64.json `
-            -SdkVersion 10.0.400
+            -EvidencePath artifacts/p1-platform/windows-x64.json
           $code = $LASTEXITCODE
           if (-not (Test-Path -LiteralPath artifacts/p1-platform/windows-x64.json -PathType Leaf)) {
             throw 'P1 Windows platform evidence report was not produced.'
@@ -142,9 +139,7 @@ jobs:
       - name: Set up .NET SDKs
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: |
-            10.0.400
-            10.0.401
+          global-json-file: global.json
       - name: Install Native AOT toolchain
         shell: bash
         run: |
@@ -172,8 +167,7 @@ jobs:
             -PlatformName linux-x64 `
             -RuntimeIdentifier linux-x64 `
             -OutputDirectory artifacts/p1-platform/linux-x64 `
-            -EvidencePath artifacts/p1-platform/linux-x64.json `
-            -SdkVersion 10.0.400
+            -EvidencePath artifacts/p1-platform/linux-x64.json
           $code = $LASTEXITCODE
           if (-not (Test-Path -LiteralPath artifacts/p1-platform/linux-x64.json -PathType Leaf)) {
             throw 'P1 Linux platform evidence report was not produced.'

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateRange(1,60)][int] $TimeoutSeconds=45, [ValidateRange(1,43)][int] $MaximumChecks=43)
+param([ValidateRange(1,60)][int] $TimeoutSeconds=45, [ValidateRange(1,48)][int] $MaximumChecks=48)
 Set-StrictMode -Version 3.0
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 or newer is required.' }
@@ -152,5 +152,32 @@ foreach ($control in $linuxControls) {
     if ($control.pattern) { if (@($errors | Where-Object { $_ -match $control.pattern }).Count -eq 0) { throw ('Missing Linux envelope rejection: '+$control.name) } }
     elseif ($errors.Count -gt 0) { throw ('Linux envelope positive control failed: '+$control.name+'; '+($errors -join '; ')) }
     $linuxChecks++
+}
+
+$legacyCase = @{
+    expectedOutput="42`ntrue`n"; kind='run-pass'; expectation='run-pass'
+    rustcCompile=Copy-Fixture $process; rustSharpCheck=Copy-Fixture $process
+    rustSharpCompile=Copy-Fixture $process; rustcRun=Copy-Fixture $process; rustSharpRun=Copy-Fixture $process
+}
+$legacyCase.rustcRun.standardOutput = $legacyCase.expectedOutput
+$legacyCase.rustSharpRun.standardOutput = "42`r`ntrue`r`n"
+$legacyFixture = @{id='run-pass-functions';kind='run-pass';expectedOutput=$legacyCase.expectedOutput}
+Assert-P1LegacyCaseExecution $legacyCase $legacyFixture 'safe-core-regression-v2' $false
+Assert-SuiteResult @()
+foreach ($control in @(
+    @{step='rustSharpCompile';field='';value=$null;message='process evidence is missing'},
+    @{step='rustSharpRun';field='standardOutput';value="incorrect`n";message='output differs'},
+    @{step='rustcRun';field='outputDrainTimedOut';value=$true;message='output evidence is incomplete'},
+    @{step='rustSharpCheck';field='exitCode';value=1;message='invalid exit'}
+)) {
+    if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) { throw 'Legacy control time bound exceeded.' }
+    $value = Copy-Fixture $legacyCase
+    $step = $value.PSObject.Properties[$control.step]
+    if ($control.field) { $step.Value.PSObject.Properties[$control.field].Value = $control.value }
+    else { $step.Value = $null }
+    $failure = $null
+    try { Assert-P1LegacyCaseExecution $value $legacyFixture 'safe-core-regression-v2' $false }
+    catch { $failure = $_.Exception.Message }
+    Assert-SuiteResult @($failure) $control.message
 }
 Write-Output "✅ Complete: $checks bounded P1 suite evidence controls and rejection checks; $linuxChecks Linux envelope controls; synthetic data was kept in memory and cannot serve as candidate evidence."

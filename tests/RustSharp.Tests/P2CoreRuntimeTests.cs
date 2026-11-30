@@ -99,5 +99,10 @@ internal static class P2CoreConsumerTests
         new("P2-01.06 composed core operations retain types", CompositionAsync),
     ];
     private static Task ConsumerAsync() { Result<int, string> result = Option<int>.Some(20).Map(value => value * 2).Match(value => Result<int, string>.Ok(value), () => Result<int, string>.Err("missing")); AssertEx.Equal(40, result.Unwrap()); return Task.CompletedTask; }
-    private static Task CompositionAsync() { AssertEx.True(CoreIterator.Map(new[] { 1, 2 }, value => Option<int>.Some(value)).All(item => item.IsSome)); return Task.CompletedTask; }
+    private static Task CompositionAsync()
+    {
+        IEnumerable<Option<int>> values = CoreIterator.Map([1, 2], Option<int>.Some);
+        AssertEx.True(values.All(item => item.IsSome));
+        return Task.CompletedTask;
+    }
 }

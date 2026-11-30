@@ -33,7 +33,7 @@ VS Code、CLI 和应用平台门槛覆盖 Windows 与 Linux x64。
 
 | ID | 状态 | 交付物 / 所有权 | 依赖 | 完成条件 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| P2-01.01 | ✅ 已完成 | 冻结 `core-v1` API/签名、trait 与用例清单；`library/core/`、一致性清单。 | P1-GATE | 父任务全部七个功能族都有具名成员、正向/错误/边界用例及固定分母；未知成员已分类。 | `test:core-manifest`；[契约证据](../evidence/p2/P2-01.01.json)。42 个固定用例、28 个成员、七个家族、六个有界目标及明确的 `runtimeEvidence=false` 声明均已验证；运行时实现仍属于 P2-01.02–.06。 |
+| P2-01.01 | 🚧 进行中 | 冻结 `core-v1` API/签名、trait 与用例清单；`library/core/`、一致性清单。 | P1-GATE | 父任务全部七个功能族都有具名成员、正向/错误/边界用例及固定分母；未知成员已分类。 | `test:core-manifest`；[契约证据](../evidence/p2/P2-01.01.json)验证了 42 个固定用例、28 个成员、七个家族、六个有界目标和 `runtimeEvidence=false`。正式结项需等待 P1-GATE。 |
 | P2-01.02 | 🚧 进行中 | 原语操作及托管混合 `Option`/`Result`；`RustSharp.Runtime.Core`。 | P2-01.01 | 运行时构造、匹配、组合器和错误传播通过 CoreCLR 12/12 及 Windows/Linux x64 Native AOT 冒烟消费者；Rust# 泛型枚举/前端集成仍开放。 | [运行时证据](../evidence/p2/P2-01.runtime.json)；生成 Rust# 消费者与诊断矩阵仍开放。 |
 | P2-01.03 | 🚧 进行中 | 格式化及 display/debug 适配器；`RustSharp.Runtime.Core`。 | P2-01.01 | 运行时 display/debug、UTF-8 和预算用例在 CoreCLR 及 Windows/Linux x64 Native AOT 通过 6/6；Rust# 格式化 trait 集成仍开放。 | [运行时证据](../evidence/p2/P2-01.runtime.json)；语言级格式化消费者仍开放。 |
 | P2-01.04 | 🚧 进行中 | 比较与哈希契约；`RustSharp.Runtime.Core`。 | P2-01.02 | 运行时相等/排序/浮点部分比较和稳定哈希在 CoreCLR 及 Windows/Linux x64 Native AOT 通过 6/6；Rust# trait 降低仍开放。 | [运行时证据](../evidence/p2/P2-01.runtime.json)；语言级比较/哈希消费者仍开放。 |

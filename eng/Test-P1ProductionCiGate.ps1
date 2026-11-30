@@ -8,6 +8,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string] $Repository,
     [Parameter(Mandatory)][string] $NativeJobResult,
     [Parameter(Mandatory)][string] $SuiteJobResult,
+    [Parameter(Mandatory)][AllowEmptyString()][string] $DropJobResult,
+    [Parameter(Mandatory)][AllowEmptyString()][string] $DropTransportResult,
     [Parameter(Mandatory)][string] $EvidencePath,
     [Threading.CancellationToken] $CancellationToken = [Threading.CancellationToken]::None
 )
@@ -16,12 +18,14 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 or newer is required.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$sdkVersion = (Get-Content -LiteralPath (Join-Path $root 'global.json') -Raw | ConvertFrom-Json).sdk.version
 . (Join-Path $PSScriptRoot 'P1SuiteEvidenceValidation.ps1')
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $started = [DateTimeOffset]::UtcNow
 $maximumSeconds = 480
 $failures = [Collections.Generic.List[string]]::new()
 $hosts = [Collections.Generic.List[object]]::new()
+$dropProofs = [Collections.Generic.List[object]]::new()
 $matrix = $null
 $tree = $null
 $sourceNames = @(
@@ -74,6 +78,22 @@ function Read-Json([string] $Relative, [long] $MaximumBytes = 33554432) {
 function Bound-Artifact($Binding, [string] $ExpectedPath, [long] $MaximumBytes = 33554432, [switch] $AllowEmpty) {
     Require ($Binding.repositoryPath -ceq $ExpectedPath -and $Binding.sha256 -cmatch '^[A-Fa-f0-9]{64}$') 'Receipt artifact identity/hash is invalid.'
     Require ((File-Hash $ExpectedPath $MaximumBytes -AllowEmpty:$AllowEmpty) -ieq $Binding.sha256) ('Transported receipt artifact bytes are stale: ' + $ExpectedPath)
+}
+function Check-DropTransport([string] $Platform, [string] $Rid) {
+    $path = 'artifacts/p1-candidate/drop-transport-' + $Platform + '.json'
+    $proof = Read-Json $path 4194304
+    Require ($proof.schemaVersion -eq 1 -and $proof.evidenceKind -ceq 'p1-drop-transport-validation' -and
+        $proof.candidateSha -ceq $CandidateSha -and $proof.candidateTreeSha -ceq $tree -and $proof.runtimeIdentifier -ceq $Rid -and
+        [string]$proof.runId -ceq $RunId -and [string]$proof.runAttempt -ceq $RunAttempt) 'Drop transport proof identity, candidate, platform or run mismatch.'
+    Require ($proof.artifactContentVerified -ceq $true -and $proof.actualNativeMachineVerified -ceq $true -and
+        $proof.sourceBoundValidator -ceq $true -and $proof.fullP1Closure -ceq $false -and $proof.fullP1LanguageGateApproved -ceq $false -and
+        $proof.originalPeCount -eq 30 -and $proof.originalPeVerifierReports -eq 30 -and $proof.nativeExecutableCases -eq 28 -and
+        $proof.callableArtifacts -eq 2 -and $proof.callableCases -eq 7 -and $proof.processLedgers -eq 36 -and
+        @($proof.errors).Count -eq 0) 'Drop transport proof is missing physical validation or fixed case evidence.'
+    $receiptPath = 'artifacts/p1-drop-ci/' + $Platform + '/native-receipt.json'
+    Require ($proof.receipt.path -ceq $receiptPath -and $proof.receipt.sha256 -match '^[a-fA-F0-9]{64}$' -and
+        (File-Hash $receiptPath 4194304) -ieq $proof.receipt.sha256) 'Drop transport proof does not bind to the original receipt bytes.'
+    return [ordered]@{platformName=$Platform;runtimeIdentifier=$Rid;path=$path;sha256=(File-Hash $path 4194304);receiptSha256=$proof.receipt.sha256}
 }
 function Same-Json($Left, $Right) {
     $a = [Text.Json.Nodes.JsonNode]::Parse(($Left | ConvertTo-Json -Depth 48 -Compress))
@@ -156,7 +176,7 @@ function Check-Host([string] $ReceiptPath, [string] $Platform, [string] $Rid, [s
     }
     Require ($originalPeCount -eq 39) 'The source package original-PE verification denominator changed.'
     Require ($backend.candidateSha -ceq $CandidateSha -and $backend.candidateTreeSha -ceq $tree -and $backend.targetRuntimeIdentifier -ceq $Rid) 'Backend report native identity mismatch.'
-    Require ($build.sdkVersion -ceq '10.0.401' -and $build.succeeded -ceq $true -and $build.summary.warnings -eq 0 -and $build.summary.errors -eq 0 -and
+    Require ($build.sdkVersion -ceq $sdkVersion -and $build.succeeded -ceq $true -and $build.summary.warnings -eq 0 -and $build.summary.errors -eq 0 -and
         $build.candidateSha -ceq $CandidateSha -and $build.sourceProvenance.candidateTreeSha -ceq $tree -and $snapshot.candidateSha -ceq $CandidateSha -and $snapshot.treeSha -ceq $tree -and $snapshot.verified -ceq $true) 'Native source/fresh build provenance mismatch.'
     Require ((Same-Json $source.sourceSnapshot.raw $snapshot) -and (Same-Json $source.releaseBuild.raw $build) -and
         (Same-Json $backend.sourceSnapshotRaw $snapshot) -and (Same-Json $backend.releaseBuildRaw $build)) 'Embedded native input reports differ from retained original bytes.'
@@ -220,12 +240,16 @@ try {
         $env:GITHUB_WORKFLOW_SHA -ceq $CandidateSha -and $env:GITHUB_RUN_ID -ceq $RunId -and $env:GITHUB_RUN_ATTEMPT -ceq $RunAttempt -and $env:GITHUB_REPOSITORY -ceq $Repository) 'Aggregate gate requires this authenticated same-SHA Actions context.'
     Require ($NativeJobResult -ceq 'success' -and $SuiteJobResult -ceq 'success' -and
         $env:NATIVE_JOB_RESULT -ceq $NativeJobResult -and $env:SUITE_JOB_RESULT -ceq $SuiteJobResult) 'Both trusted upstream job results must match the successful workflow needs context.'
+    Require ($DropJobResult -ceq 'success' -and $env:DROP_JOB_RESULT -ceq $DropJobResult) 'Native Drop jobs must pass in the trusted workflow needs context.'
+    Require ($DropTransportResult -ceq 'success' -and $env:DROP_TRANSPORT_RESULT -ceq $DropTransportResult) 'Both native Drop transport proofs must pass in the trusted workflow step context.'
     $freshBuild = Read-Json 'artifacts/p1-candidate/production-aggregate-release-build.json' 4194304
-    Require ($freshBuild.sdkVersion -ceq '10.0.401') 'Aggregate validator requires a fresh SDK401 Release build.'
+    Require ($freshBuild.sdkVersion -ceq $sdkVersion) "Aggregate validator requires a fresh SDK $sdkVersion Release build."
     $buildErrors = @(Test-P1BuildEvidence $freshBuild $CandidateSha 'linux-x64' $root)
     Require ($buildErrors.Count -eq 0) ('Fresh aggregate physical build binding failed: ' + ($buildErrors -join '; '))
     $tree = $freshBuild.sourceProvenance.candidateTreeSha
     Require ($tree -cmatch '^[a-fA-F0-9]{40}$') 'Aggregate candidate tree is missing.'
+    $dropProofs.Add((Check-DropTransport 'windows-x64' 'win-x64'))
+    $dropProofs.Add((Check-DropTransport 'linux-x64' 'linux-x64'))
     $hosts.Add((Check-Host $WindowsReceipt 'windows-x64' 'win-x64' 'Windows'))
     $hosts.Add((Check-Host $LinuxReceipt 'linux-x64' 'linux-x64' 'Linux'))
     Check-Budget 255
@@ -240,11 +264,11 @@ try {
     Check-Budget
 } catch { $failures.Add($_.Exception.Message) }
 
-$closed = $failures.Count -eq 0 -and $hosts.Count -eq 2 -and $null -ne $matrix -and $clock.Elapsed.TotalSeconds -lt $maximumSeconds
+$closed = $failures.Count -eq 0 -and $hosts.Count -eq 2 -and $dropProofs.Count -eq 2 -and $null -ne $matrix -and $clock.Elapsed.TotalSeconds -lt $maximumSeconds
 $evidence = [ordered]@{
     schemaVersion=1;evidenceKind='p1-production-ci-gate';candidateSha=$CandidateSha;candidateTreeSha=$tree
-    ci=[ordered]@{repository=$Repository;runId=$RunId;runAttempt=$RunAttempt;workflowSha=$env:GITHUB_WORKFLOW_SHA;nativeJobResult=$NativeJobResult;suiteJobResult=$SuiteJobResult}
-    fixedDenominators=$fixed;nativeHosts=@($hosts.ToArray());backendMatrix=$matrix
+    ci=[ordered]@{repository=$Repository;runId=$RunId;runAttempt=$RunAttempt;workflowSha=$env:GITHUB_WORKFLOW_SHA;nativeJobResult=$NativeJobResult;suiteJobResult=$SuiteJobResult;dropJobResult=$DropJobResult;dropTransportResult=$DropTransportResult}
+    fixedDenominators=$fixed;nativeHosts=@($hosts.ToArray());dropTransport=@($dropProofs.ToArray());backendMatrix=$matrix
     summary=[ordered]@{status=if($closed){'passed'}else{'blocked'};satisfiesGate=$closed;sourceNativePlatforms=if($closed){2}else{0};sourcePackagesPerPlatform=19;sourceOriginalPePerPlatform=39;backendClosedCells=if($closed){24}else{0};fullP1Closure=$false}
     execution=[ordered]@{startedAtUtc=$started.ToString('O');finishedAtUtc=[DateTimeOffset]::UtcNow.ToString('O');maximumNativeHosts=2;maximumSourceArtifactsPerHost=1024;maximumBackendArtifactsPerHost=192;maximumRetainedBytesPerHost=2147483648;timeoutSeconds=$maximumSeconds}
     failures=@($failures.ToArray())

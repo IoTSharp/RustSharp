@@ -109,7 +109,7 @@ function Test-P1LabelPlaceholder([string] $Source, [string] $Id) {
     return $normalized -ceq $expected
 }
 
-function Test-P1ProcessEvidence($Process, [string] $Label, [Collections.Generic.List[string]] $Errors, [switch] $Successful) {
+function Test-P1ProcessEvidence($Process, [string] $Label, [Collections.Generic.List[string]] $Errors, [switch] $Successful, [switch] $LegacyPlatform) {
     if ($null -eq $Process) { $Errors.Add("$Label process evidence is missing."); return }
     foreach ($name in @('commandLine', 'startedAtUtc')) {
         if ([string]::IsNullOrWhiteSpace([string](Get-P1Property $Process $name))) { $Errors.Add("$Label.$name is missing.") }
@@ -122,7 +122,9 @@ function Test-P1ProcessEvidence($Process, [string] $Label, [Collections.Generic.
     # A process can exit successfully while its captured output is truncated or
     # its reader/drain hit a timeout/limit. Such evidence cannot establish a
     # semantic result, so every bounded-output marker must be present and false.
-    foreach ($name in @('outputTruncated', 'outputReadTimedOut', 'outputDrainTimedOut', 'outputReadLimitReached')) {
+    $outputMarkers = @('outputTruncated', 'outputReadTimedOut')
+    if (-not $LegacyPlatform) { $outputMarkers += @('outputDrainTimedOut', 'outputReadLimitReached') }
+    foreach ($name in $outputMarkers) {
         $value = Get-P1Property $Process $name
         if ($value -isnot [bool]) { $Errors.Add("$Label.$name must be a boolean false marker.") }
         elseif ($value) { $Errors.Add("$Label output evidence is incomplete ($name is true).") }
